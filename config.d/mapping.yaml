@@ -18,7 +18,7 @@ sources:
     # no-derivatives version - https://www.spatial.nsw.gov.au/__data/assets/pdf_file/0005/202559/NSW_Imagery_rebranded.pdf
     # Showing it with the attribution is fine either way. It is unclear whether caching it here
     # (cache and prefetch, below) constitutes redistribution, or is just good behaviour.
-    enabled: false
+    enabled: true
     upstream: https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_Imagery/MapServer/tile/{z}/{y}/{x}
     attribution: '&copy; State Government of NSW and Spatial Services (DCS)'
     bounds: [[-38.4, 138.4], [-26.5, 159.3]]

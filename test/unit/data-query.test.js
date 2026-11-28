@@ -166,6 +166,16 @@ describe('queryData', () => {
       expect(err.code).toBe('too_much_data');
       expect(err.message).toMatch(/larger bucket/);
     });
+    it('a node with nothing in the period does not count towards the buckets', async () => {
+      // a retired node still matches "+", and should not get the live ones refused
+      put(T, '2026-09-24.csv', lines([DAY + H, 1]));
+      put('dev/lotus/old/sht/temperature', '2026-01-01.csv', lines([Date.parse('2026-01-01T01:00:00Z'), 1]));
+      const ask = () => q({ device: 'dev/lotus/+/sht/temperature', from: String(DAY), to: String(DAY + 24 * H - 1), bucket: '1h', agg: 'mean' });
+      // at most 25 values for the one live topic (23 whole hours, +2 for the edges); 50 if the old one counted
+      const r = await withLimit('MAX_RECORDS', 25, ask);
+      expect(r.series.map((x) => x.node)).toEqual(['a']);
+      expect((await withLimit('MAX_RECORDS', 24, () => ask().catch((e) => e))).code).toBe('too_much_data');
+    });
     it('too many days of files', async () => {
       put(T, '2026-09-23.csv', lines([DAY - H, 1]));
       put(T, '2026-09-24.csv', lines([DAY + H, 1]));
