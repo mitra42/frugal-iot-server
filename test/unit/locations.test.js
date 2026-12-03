@@ -54,7 +54,7 @@ describe('queryLocations', () => {
     writeFileSync(join(d, '2026-09-24.csv'), rows.map(([t, v]) => `${t},"${v}"`).join('\n') + '\n');
   };
   const states = {
-    a: { 'frugal_iot/location': { value: '-8.5,115.2' } },
+    a: { 'frugal_iot/location': { value: '-8.5,115.2' }, 'frugal_iot/name': { value: 'Greenhouse' } },
     t: { 'gps/satellites': { value: 9 }, 'gps/latitude': { value: -8.52 }, 'gps/longitude': { value: 115.22 } },
   };
   const ask = (args) => queryLocations({
@@ -74,7 +74,7 @@ describe('queryLocations', () => {
   it('without a bucket, only where each node is now', async () => {
     const r = await ask({ node: 'dev/lotus/a,dev/lotus/t,dev/lotus/none' });
     expect(r.nodes).toEqual([
-      { node: 'dev/lotus/a', location: { lat: -8.5, lon: 115.2, source: 'set' } },
+      { node: 'dev/lotus/a', name: 'Greenhouse', location: { lat: -8.5, lon: 115.2, source: 'set' } },
       { node: 'dev/lotus/t', location: { lat: -8.52, lon: 115.22, source: 'gps' } },
       { node: 'dev/lotus/none', location: null },
     ]);
