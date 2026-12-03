@@ -172,12 +172,6 @@ The installer is the Pi one, redone, so these are the places it can be wrong:
 * **Do not open the ports to the internet.** OpenWrt accepts LAN connections and refuses WAN ones by
   default; leave 1883, 9012 and 8080 that way. HTTPS (needed for over-the-air firmware updates to the
   boards) is not covered here.
-* **Upgrading:**
-  ```sh
-  cd /mnt/sda1/frugal-iot && npm update frugal-iot-server && service frugaliot restart
-  ```
-  (and re-run `install-openwrt.sh` with the same arguments afterwards, which brings the broker
-  configuration up to date.)
 * **If `http://<router>:8080/` answers 404** (the dashboard at `/dashboard` may still work), the
   server cannot find its own web pages. An install whose `frugal-iot-init` failed part-way and was
   re-run - as on the first OpenWrt run, before `init` was fixed - keeps a `config.d/server.yaml`
@@ -200,6 +194,47 @@ The installer is the Pi one, redone, so these are the places it can be wrong:
   cp /etc/mosquitto/mosquitto.conf.pre-frugal /etc/mosquitto/mosquitto.conf   # if it exists
   /etc/init.d/mosquitto restart
   ```
+
+## Upgrading
+
+Run the installer that is already in your install directory (use your own directory in place of
+`/mnt/sda1/frugal-iot`), with `--upgrade`:
+
+```sh
+sh /mnt/sda1/frugal-iot/node_modules/frugal-iot-server/scripts/install-openwrt.sh --upgrade
+```
+
+That is the whole of it - there is no separate `npm update` or restart. 
+
+`--dry-run --upgrade` first, if you want to see what it will do. It:
+
+* reads the install directory, the account the server runs as, and the broker address from what the first install set up/
+* runs `npm update frugal-iot-server`, and hands over to the **new** release's copy of the installer for the rest - so a release that changes the broker's configuration delivers that change too;
+* runs `frugal-iot-init`, brings the broker's configuration and access list up to date, rebuilds the broker's roles and groups, restarts the server, and checks that it answers.
+
+Your logins, organizations, readings and settings are not touched. Do not use the
+`install-openwrt.sh` you downloaded for the first install: it is the old release's.
+
+Three things it reports rather than does, so read what it prints:
+
+* **`npm update` may report vulnerabilities**, typically in `uuid`. Ignore that and do not run
+  `npm audit fix`; `frugal-iot-init`, a moment later, applies the release's fixes for them.
+* **`frugal-iot-init` may list broker settings or access-list lines as missing**, and advise
+  `systemctl`. Ignore that too: it runs before the installer updates the broker, and the installer's
+  next steps install them, saying if any cannot be (an access list with rules you added by hand is
+  left for you, with the missing lines named). What `init` says it kept of your **own** files, and
+  any new setting it says your `config.d/*.yaml` lacks, is worth reading - an upgrade never changes
+  your settings, so a new one runs on its default until you add it.
+* **A router first installed with a release before 2.0.14 still has the organization's old shared broker
+  account**, named after the organization. Nothing uses it any more, but it can read and publish
+  anything in the organization, so remove it. The installer warns and prints the commands, with
+  your paths: `mosquitto_passwd -D` on the password file, put its ownership back to the broker's
+  account, restart mosquitto, and delete `mqtt_password:` from the organization's yaml. A node
+  flashed before enrolment existed still logs in with that account, so reflash any such node first,
+  or it goes silent.
+
+Afterwards, `logread -e frugaliot` shows the server starting, and the installer's last lines give the
+version now running.
 
 ## Tested on
 

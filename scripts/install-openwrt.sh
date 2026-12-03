@@ -10,6 +10,9 @@
 #   sh install-openwrt.sh --org myfarm --name "My Farm" --email you@example.com --phone +61123456789 \
 #                         --dir /mnt/sda1/frugal-iot
 #
+# And to upgrade it later, from wherever it went - nothing else to remember:
+#   sh /mnt/sda1/frugal-iot/node_modules/frugal-iot-server/scripts/install-openwrt.sh --upgrade
+#
 # Plain /bin/sh on purpose - a fresh OpenWrt has neither bash nor zsh. (zsh IS installed here, because
 # the server's own setup commands - npx frugal-iot-addorganization and friends - are zsh scripts.)
 #
@@ -43,7 +46,7 @@ set -eu
 ORG_ID=""; ORG_NAME=""; ORG_EMAIL=""; ORG_PHONE=""
 SUPER_PW=""; LOGIN_PW=""; BROKER_HOST=""
 INSTALL_DIR="/opt/frugal-iot"; RUN_USER="root"
-ASSUME_YES=0; DRY_RUN=0; FORCE=0
+ASSUME_YES=0; DRY_RUN=0; FORCE=0; UPGRADE=0; DIR_GIVEN=0; USER_GIVEN=0
 LOG="${FRUGAL_INSTALL_LOG:-none}"
 MQ_STATE="/etc/mosquitto/state"
 
@@ -66,6 +69,9 @@ Usage: sh install-openwrt.sh [options]
   --yes                never ask anything
   --force              carry on past checks that would otherwise stop the install
   --dry-run            check the arguments and the router, say what would be done, change nothing
+  --upgrade            upgrade an existing installation to the latest release. Everything else is
+                       read from what is installed - the directory, the account, the organization -
+                       so nothing from the first install needs remembering.
   --help
 USAGE
   exit "${1:-0}"
@@ -85,8 +91,9 @@ while [ $# -gt 0 ]; do
     # line written for an earlier release still runs.
     --broker-password)     need_arg "$@"; echo "Note: --broker-password is no longer used - every node, browser and logger has its own broker account" >&2; shift 2 ;;
     --broker-host)         need_arg "$@"; BROKER_HOST=$2; shift 2 ;;
-    --dir)                 need_arg "$@"; INSTALL_DIR=$2; shift 2 ;;
-    --user)                need_arg "$@"; RUN_USER=$2; shift 2 ;;
+    --dir)                 need_arg "$@"; INSTALL_DIR=$2; DIR_GIVEN=1; shift 2 ;;
+    --user)                need_arg "$@"; RUN_USER=$2; USER_GIVEN=1; shift 2 ;;
+    --upgrade)             UPGRADE=1; shift ;;
     --yes|-y)              ASSUME_YES=1; shift ;;
     --force)               FORCE=1; shift ;;
     --dry-run)             DRY_RUN=1; shift ;;
@@ -216,6 +223,25 @@ fi
 info "package manager: ${PM}"
 [ -r /tmp/sysinfo/model ] && info "board: $(cat /tmp/sysinfo/model)"
 
+# An upgrade takes the directory and the account from the service the first run installed. Re-running
+# with the first install's arguments was the alternative, and leaving out --dir or --user from it
+# silently installs a second server into /opt, or rewrites the service to run as root over files
+# another account owns.
+if [ "$UPGRADE" = 1 ]; then
+  INIT_FILE=/etc/init.d/frugaliot
+  [ -f "$INIT_FILE" ] || die "--upgrade, but there is no ${INIT_FILE}, so nothing installed here to upgrade. Leave --upgrade out to install."
+  WAS_DIR=$(sed -n "s|.*cd '\([^']*\)'.*|\1|p" "$INIT_FILE" | head -1)
+  WAS_USER=$(awk '$1 == "procd_set_param" && $2 == "user" {print $3}' "$INIT_FILE" | head -1)
+  [ -n "$WAS_DIR" ] || die "could not find the install directory in ${INIT_FILE}. Give it with --dir."
+  if [ "$DIR_GIVEN" = 1 ] && [ "$INSTALL_DIR" != "$WAS_DIR" ]; then
+    die "--dir ${INSTALL_DIR}, but the installed service runs from ${WAS_DIR}. Leave --dir out to upgrade that one."
+  fi
+  INSTALL_DIR=$WAS_DIR
+  [ "$USER_GIVEN" = 1 ] || RUN_USER=${WAS_USER:-root}
+  [ -d "${INSTALL_DIR}/node_modules/frugal-iot-server" ] || die "${INSTALL_DIR} has no node_modules/frugal-iot-server - is the drive mounted?"
+  info "upgrading the installation in ${INSTALL_DIR}, run as ${RUN_USER}"
+fi
+
 case "${DISTRIB_ARCH:-}" in
   x86_64*|aarch64*) ;;
   *) warn "CPU architecture ${DISTRIB_ARCH:-unknown}: node and the sqlite3 module may not exist for it. openwrt-preflight.sh says whether they do." ;;
@@ -234,16 +260,29 @@ case "$DFS" in
   vfat|exfat|msdos|ntfs|fuseblk)
     die "${INSTALL_DIR} is on ${DFS}, which has no Unix permissions or symlinks. Use an ext4 drive: --dir /mnt/<drive>/frugal-iot" ;;
 esac
-if [ "$DFREE" -lt 400 ] && [ "$FORCE" != 1 ]; then
+if [ "$UPGRADE" = 1 ]; then
+  # Most of the 400 MB is already in use by the installation being upgraded
+  if [ "$DFREE" -lt 100 ] && [ "$FORCE" != 1 ]; then
+    die "only ${DFREE} MB free under ${INSTALL_DIR}; an upgrade wants about 100 MB while npm works. --force overrides."
+  fi
+elif [ "$DFREE" -lt 400 ] && [ "$FORCE" != 1 ]; then
   die "only ${DFREE} MB free under ${INSTALL_DIR}; about 400 MB is wanted. Attach a drive and use --dir, or --force."
 fi
 
-ask ORG_ID    "Organization id (1-10 lower-case letters or digits, e.g. myfarm)"
-echo "$ORG_ID" | grep -qE '^[a-z0-9]{1,10}$' || die "organization id must be 1-10 lower-case letters or digits: '${ORG_ID}'"
-ask ORG_NAME  "Organization display name (e.g. My Farm)"
-ask ORG_EMAIL "Contact email"
-ask ORG_PHONE "Contact phone ('+' and digits only)"
-echo "$ORG_PHONE" | grep -qE '^[+]?[0-9]+$' || die "phone must be '+' and digits only: '${ORG_PHONE}'"
+if [ "$UPGRADE" = 1 ]; then
+  # The organizations exist already. One is needed only for the broker test and the summary.
+  ORGS=$(ls "${INSTALL_DIR}/config.d/organizations/" 2>/dev/null | sed -n 's/\.yaml$//p' || true)
+  [ -n "$ORGS" ] || die "no organizations in ${INSTALL_DIR}/config.d/organizations/ - is this a finished installation?"
+  [ -n "$ORG_ID" ] || ORG_ID=$(echo "$ORGS" | head -1)
+  ORG_NAME="(existing)"
+else
+  ask ORG_ID    "Organization id (1-10 lower-case letters or digits, e.g. myfarm)"
+  echo "$ORG_ID" | grep -qE '^[a-z0-9]{1,10}$' || die "organization id must be 1-10 lower-case letters or digits: '${ORG_ID}'"
+  ask ORG_NAME  "Organization display name (e.g. My Farm)"
+  ask ORG_EMAIL "Contact email"
+  ask ORG_PHONE "Contact phone ('+' and digits only)"
+  echo "$ORG_PHONE" | grep -qE '^[+]?[0-9]+$' || die "phone must be '+' and digits only: '${ORG_PHONE}'"
+fi
 for v in "ORG_NAME:$ORG_NAME" "ORG_EMAIL:$ORG_EMAIL" "SUPER_PW:$SUPER_PW" "LOGIN_PW:$LOGIN_PW"; do
   no_quote "${v%%:*}" "${v#*:}"
 done
@@ -254,12 +293,17 @@ GENERATED=""
 
 # A router has a fixed LAN address, which beats a ".local" name: that needs umdns installed, and
 # Android cannot resolve it at all.
+if [ -z "$BROKER_HOST" ] && [ "$UPGRADE" = 1 ]; then
+  # Whatever the first install chose, or was told with --broker-host
+  BROKER_HOST=$(sed -n 's|^broker:[[:space:]]*ws://\([^:/]*\).*|\1|p' "${INSTALL_DIR}/config.d/mqtt.yaml" 2>/dev/null | head -1 || true)
+fi
 if [ -z "$BROKER_HOST" ]; then
   BROKER_HOST=$(uci -q get network.lan.ipaddr 2>/dev/null | sed 's|/.*||' || true)
   [ -n "$BROKER_HOST" ] || BROKER_HOST=$(ip -4 -o addr show br-lan 2>/dev/null | awk '{print $4}' | sed 's|/.*||' | head -1 || true)
   [ -n "$BROKER_HOST" ] || die "could not work out this router's LAN address - say it with --broker-host"
 fi
-info "organization: ${ORG_ID} (${ORG_NAME})"
+if [ "$UPGRADE" = 1 ]; then info "organizations: $(echo "$ORGS" | tr '\n' ' ')"
+else info "organization: ${ORG_ID} (${ORG_NAME})"; fi
 info "broker URL:   ws://${BROKER_HOST}:9012"
 info "run as:       ${RUN_USER}"
 
@@ -274,6 +318,19 @@ if command -v node >/dev/null 2>&1; then
   info "node:         $(node -v), already on this router, so no node package is installed"
 fi
 
+if [ "$DRY_RUN" = 1 ] && [ "$UPGRADE" = 1 ]; then
+  cat <<PLAN
+
+Nothing has been changed. Without --dry-run, this would:
+  * npm update frugal-iot-server in ${INSTALL_DIR}, then carry on with the new release's copy of this script
+  * install any package the new release needs
+  * run frugal-iot-init, which adds new configuration and leaves yours alone
+  * bring the broker's configuration and access control list up to date, and restart the broker
+  * rebuild the broker's roles and groups, and restart the server
+PLAN
+  exit 0
+fi
+
 if [ "$DRY_RUN" = 1 ]; then
   cat <<PLAN
 
@@ -286,6 +343,31 @@ Nothing has been changed. With the same arguments and without --dry-run, this wo
   * install /etc/init.d/frugaliot (procd) and start it
 PLAN
   exit 0
+fi
+
+# ---------------------------------------------------------------- the new release
+
+# Fetch the release, then hand over to ITS copy of this script: everything below installs what this
+# script knows about, and the new release may know more. FRUGAL_UPGRADE_FETCHED stops the hand-over
+# repeating; the log wrapper's variables pass through, so it is all one log.
+if [ "$UPGRADE" = 1 ] && [ -z "${FRUGAL_UPGRADE_FETCHED:-}" ]; then
+  step "Fetching the latest release"
+  UPD_PKG="${INSTALL_DIR}/node_modules/frugal-iot-server"
+  WAS_VERSION=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "${UPD_PKG}/package.json" | head -1)
+  # npm may report vulnerabilities here, usually in uuid. frugal-iot-init, below, fixes them: do not npm audit fix.
+  in_dir "npm update ${NPM_FLAGS} frugal-iot-server" || die "npm update failed. The reason is above."
+  NOW_VERSION=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "${UPD_PKG}/package.json" | head -1)
+  if [ "$WAS_VERSION" = "$NOW_VERSION" ]; then ok "already the latest: ${NOW_VERSION}"
+  else ok "${WAS_VERSION} -> ${NOW_VERSION}"; fi
+  [ -f "${UPD_PKG}/scripts/install-openwrt.sh" ] || die "the new release has no scripts/install-openwrt.sh"
+  export FRUGAL_UPGRADE_FETCHED=1
+  # The arguments were consumed when they were parsed, so pass on what they decided. The directory and
+  # account are passed even if they were read from the service, so the new copy upgrades the same one.
+  set -- --upgrade --dir "$INSTALL_DIR" --user "$RUN_USER"
+  [ "$ASSUME_YES" = 1 ] && set -- "$@" --yes
+  [ "$FORCE" = 1 ] && set -- "$@" --force
+  [ -n "$BROKER_HOST" ] && set -- "$@" --broker-host "$BROKER_HOST"
+  exec sh "${UPD_PKG}/scripts/install-openwrt.sh" "$@"
 fi
 
 # ---------------------------------------------------------------- packages
@@ -369,6 +451,9 @@ fi
 step "Setting up the server's directory"
 in_dir "npx --no frugal-iot-init" || die "frugal-iot-init failed"
 ok "configuration, directories and database in place"
+# init compares the broker with this release, but runs before the steps below that update it
+info "If frugal-iot-init listed broker settings or aclfile lines as missing or different, ignore its advice:"
+info "the next steps install this release's, and say if any cannot be."
 
 step "Pointing the server at this router's own broker"
 MQTT_YAML="${INSTALL_DIR}/config.d/mqtt.yaml"
@@ -527,6 +612,22 @@ restart_broker() {
 restart_broker
 ok "broker running, listening on 1883 and 9012"
 
+# Before S8 every organization had one broker account, named after it, shared by its nodes, browsers
+# and logger - and the first OpenWrt installs created one. Nothing uses it now, but it can still read
+# and publish anything in that organization. Not removed here: a node flashed before enrolment
+# existed still logs in with it, and would go silent.
+for OYAML in "${INSTALL_DIR}"/config.d/organizations/*.yaml; do
+  [ -f "$OYAML" ] || continue
+  O=$(basename "$OYAML" .yaml)
+  if grep -q "^${O}:" "$PWFILE" 2>/dev/null; then
+    warn "the broker still has '${O}', the organization's old shared account. Once no node depends on it (any"
+    warn "node flashed before enrolment existed does, and needs reflashing first), remove it with:"
+    info "    mosquitto_passwd -D ${PWFILE} ${O} && chown ${MQ_USER}:${MQ_GROUP} ${PWFILE} && chmod 600 ${PWFILE}"
+    info "    /etc/init.d/mosquitto restart"
+    info "and delete the mqtt_password: line from ${OYAML}"
+  fi
+done
+
 # ---------------------------------------------------------------- accounts
 
 step "Creating the administrator login"
@@ -539,7 +640,10 @@ else
 fi
 
 step "Creating the organization"
-if [ -f "${INSTALL_DIR}/config.d/organizations/${ORG_ID}.yaml" ]; then
+if [ "$UPGRADE" = 1 ]; then
+  skip "upgrading - organizations are left as they are"
+  LOGIN_PW="(unchanged - set by an earlier run)"
+elif [ -f "${INSTALL_DIR}/config.d/organizations/${ORG_ID}.yaml" ]; then
   skip "organization ${ORG_ID} already exists"
   LOGIN_PW="(unchanged - set by an earlier run)"
 else
@@ -649,6 +753,24 @@ ls /etc/rc.d/ 2>/dev/null | grep -q 'frugaliot$' && ok "will start again at boot
 # ---------------------------------------------------------------- what is left to do
 
 ENROL_SECRET=$(grep -A1 "^enrolment_${ORG_ID}:" "$SECRETS" 2>/dev/null | tail -1 | sed -e 's/^[[:space:]]*-[[:space:]]*//' -e 's/^"//' -e 's/"$//' || true)
+
+if [ "$UPGRADE" = 1 ]; then
+  cat <<SUMMARY
+
+=======================================================================
+ Frugal IoT is upgraded and running: $(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "${PKG_DIR}/package.json" | head -1)
+=======================================================================
+
+ Dashboard      http://${BROKER_HOST}:${PORT}/
+ Installed in   ${INSTALL_DIR}, running as ${RUN_USER}
+ Log of this run ${LOG}
+
+ Logins, organizations, readings and your own settings are as they were. Any WARNING above, and
+ anything frugal-iot-init said it kept or found missing, is what is left to look at.
+
+SUMMARY
+  exit 0
+fi
 
 shown() {
   eval "shown_v=\${$1}"

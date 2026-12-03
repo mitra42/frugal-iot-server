@@ -111,13 +111,20 @@ Add `quiet` and it says nothing unless something is wrong, exiting non-zero when
 what makes it usable as a periodic check: `npx --no frugal-iot-diagnostic quiet`. No dash, because
 npm consumes flags before they reach the script - and `-q` is npm's own `--quiet`.
 
-To upgrade later: `npm update frugal-iot-server` then `npx --no frugal-iot-init`.
+## To upgrade later:
+From the directory you installed into (`~/frugal-iot` above):
+`npm update frugal-iot-server`, `npx --no frugal-iot-init`, then restart the server.
 
-#### Developing the server, client or logger
+* On a Pi, or anything else running it as a service, follow
+[Upgrading in docs/INSTALLATION.md](docs/INSTALLATION.md#upgrading) instead - it covers the restart
+and what `frugal-iot-init` reports. 
+* On an OpenWrt router, follow [Upgrading in docs/OPENWRT.md](docs/OPENWRT.md#upgrading).
+
+## Developing the server, client or logger
 
 See [Developing on the server, logger and client](https://github.com/mitra42/frugal-iot/wiki/Development-%E2%80%90-getting-setup#developing-on-the-server-logger-and-client) on the wiki.
 
-#### Before publishing
+### Before publishing
 
 Before publishing, run:
 ```
@@ -142,7 +149,7 @@ unnoticed. `npm run check-files` runs just that part.
 that are logged with no rule about how often - both of which are easy to add by accident and
 expensive on an SD card.
 
-#### Running a production server
+## Running a production server
 To set it up as a service that runs at startup (and instructions vary between flavors of Linux)
 
 copy and edit `extras/frugaliot.service` to `/etc/systemd/system/frugaliot.service`. As shipped it
