@@ -801,6 +801,21 @@ gets its own broker account.
 
 ## Troubleshooting
 
+### First, run the diagnostic
+
+When an installation misbehaves - a user's, a Pi, a router - the first step is to ask whoever is at
+it to run, from the install directory (say which one, with a `cd`):
+
+```sh
+cd <install dir> && npx --no frugal-iot-diagnostic
+```
+
+and paste the whole output, before guessing at causes. It reads the files that matter as the server
+would, and most of what has gone wrong in practice (a missing served directory, a broker account, the
+ACL, a bridge) it already names. If a problem took a round of guessing and the diagnostic did not
+name it, add a check for it to `scripts/diagnostic.zsh` - reported only when it fails, so a clean run
+stays short.
+
 ### Common Issues
 
 1. **MQTT Connection Failed**: Check `config.d/mqtt.yaml` and verify broker URL

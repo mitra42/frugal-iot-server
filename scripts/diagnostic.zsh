@@ -583,6 +583,56 @@ else
 fi
 
 section "Web server (step 7)"
+# The directories the server serves from, as the server itself would read them: config.d/server.yaml
+# replaces config.yaml's "server:" whole, relative paths are from here, and two have defaults. Each
+# is reported only if it is not there. A wrong one is silent at startup and shows up only as 404s
+# (publicdir: the home page, /images, /favicon.ico) - an OpenWrt install whose first init stopped
+# part-way kept "publicdir: ./public", which does not exist in an install directory, and it took a
+# round of guessing to find. Parsed with js-yaml rather than sed so a duplicated key, which stops
+# the server starting at all, is reported here too.
+if have node; then
+  DIRCHECK=$(node -e '
+    const fs = require("fs");
+    let yaml;
+    try { yaml = require(require.resolve("js-yaml", { paths: [process.cwd(), process.cwd() + "/node_modules/frugal-iot-server"] })); }
+    catch (e) { console.log("SKIP js-yaml not found"); process.exit(0); }
+    let srv = {};
+    for (const [f, pick] of [["config.yaml", (c) => c && c.server], ["config.d/server.yaml", (c) => c]]) {
+      if (!fs.existsSync(f)) continue;
+      try { const s = pick(yaml.load(fs.readFileSync(f, "utf8"))); if (s) srv = s; }
+      catch (e) { console.log("PARSE " + f + ": " + e.message.split("\n")[0]); process.exit(0); }
+    }
+    const want = [
+      // key, value in use, a file it must hold, what an install directory normally has
+      ["htmldir",        srv.htmldir || "./node_modules/frugal-iot-client", "index.html", "./node_modules/frugal-iot-client"],
+      ["nodemodulesdir", srv.nodemodulesdir || "./node_modules",            null,         "./node_modules"],
+      ["publicdir",      srv.publicdir,                                      "index.html", "./node_modules/frugal-iot-server/public"],
+      ["privatedir",     srv.privatedir,                                     null,         "./node_modules/frugal-iot-server/private"],
+    ];
+    for (const [key, dir, file, usual] of want) {
+      if (!dir) console.log("UNSET " + key + " " + usual);
+      else if (!fs.existsSync(dir)) console.log("MISSING " + key + " " + dir + " " + usual);
+      else if (file && !fs.existsSync(dir + "/" + file)) console.log("EMPTY " + key + " " + dir + " " + file);
+    }
+  ' 2>/dev/null) || true
+  for line in "${(@f)DIRCHECK}"; do
+    [[ -z "$line" ]] && continue
+    W=(${=line})
+    case "${W[1]}" in
+      SKIP)    item "served directories: not checked (no js-yaml under node_modules)" ;;
+      PARSE)   item "served directories: ${line#PARSE }"
+               problem "${line#PARSE } - the server will not start until this parses (a key given twice is the usual cause)" ;;
+      UNSET)   item "${W[2]}: not set"
+               problem "${W[2]} is not set in config.d/server.yaml, so the server has nothing to serve it from.
+      In an install directory it is normally: ${W[2]}: ${W[3]}" ;;
+      MISSING) item "${W[2]}: ${W[3]} DOES NOT EXIST"
+               problem "${W[2]} in config.d/server.yaml is '${W[3]}', which does not exist here, so everything served from it is a 404.
+      In an install directory it is normally: ${W[2]}: ${W[4]}" ;;
+      EMPTY)   item "${W[2]}: ${W[3]} has no ${W[4]}"
+               problem "${W[2]} in config.d/server.yaml is '${W[3]}', which has no ${W[4]} - probably the wrong directory" ;;
+    esac
+  done
+fi
 WEBPORT=$(grep -h '^port:' config.d/server.yaml 2>/dev/null | awk '{print $2}')
 [[ -z "$WEBPORT" ]] && WEBPORT=8080
 if have curl; then
