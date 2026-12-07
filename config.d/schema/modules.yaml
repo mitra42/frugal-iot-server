@@ -341,6 +341,9 @@ frugal_iot:
     - leaf:     description
     - leaf:     location
     - leaf:     lastseen
+    - leaf:     uplink     # network routing: how it reaches the broker, its cost, its hops
+    - leaf:     cost
+    - leaf:     hops
 gps:
   name: GPS
   topics:
