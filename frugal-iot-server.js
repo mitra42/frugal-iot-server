@@ -266,19 +266,19 @@ function safeJoin(topdir, ...parts) {
 function adminUrl(req, message, lang) {
   return `${(req.body && req.body.url) || "/dashboard/"}?message=${encodeURIComponent(message)}&lang=${lang || (req.body && req.body.lang) || "EN"}`;
 }
+// Every path must answer. It used to answer only /ota_update and XHR, so anything else that reached
+// here - res.sendFile of a missing /favicon.ico or /service-worker.js, i.e. a wrong publicdir -
+// left the request open until the client timed out, which looks like a dead server, not a 404.
 function clientErrorHandler(err, req, res, next) {
-  console.log("ERROR", err);
-  // How to handle errors ....
-  if (req.xhr) {
-    // Already sent headers, probably unrecoverable
-    res.status(500).send('Something failed!')
+  if (res.headersSent) { next(err); return; } // Express's default handler closes the connection
+  // send/serve-static/sendFile set status: 404 for a missing file (ENOENT, ENOTDIR), 403 etc.
+  const status = err.status || err.statusCode || 500;
+  if (status >= 500) console.log("ERROR", err);
+  else console.log("ERROR", status, req.method, req.originalUrl, err.code || err.message);
+  if (req.url === "/ota_update" && !req.xhr) {
+    res.redirect(adminUrl(req, err.message));
   } else {
-    // Switch based on where error came from
-    if (req.url === "/ota_update") {
-      // If use this in contexts where no req.body.url
-      res.redirect(adminUrl(req, err.message));
-    }
-    //next(err); // Default handler - as now
+    res.status(status).type('text/plain').send(status === 404 ? 'Not found' : 'Something failed!');
   }
 }
 const sqlPeoplePermList = `
