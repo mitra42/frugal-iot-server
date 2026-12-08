@@ -634,6 +634,12 @@ sds011:
   topics:
     - leaf: pm25
     - leaf: pm10
+# A count that goes up by one each reading - examples/network's range test, where a gap in it is a
+# lost reading. Recorded, so the gaps can be found afterwards.
+seq:
+  name: Sequence
+  topics:
+    - leaf: seq
 sht:
   name: SHT
   topics:

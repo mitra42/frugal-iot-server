@@ -723,6 +723,21 @@ select:
   wireable: false
   rw:       w
   retain:   true
+# examples/network: +1 every reading (10s), so every one is recorded - it is only run for a test
+seq:
+  leaf:     seq
+  name:     Sequence
+  type:     int
+  display:  text
+  min:      0
+  max:      1000000
+  color:    "#000000"
+  rw:       r
+  graphable:  true
+  log:      true
+  duplicates:
+    significantdate: 900000
+    significantvalue: 1
 shunt:
   leaf:     shunt
   name:     Shunt Voltage
