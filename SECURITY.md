@@ -286,6 +286,9 @@ values or `set/` commands.
 `GET /ota_update/:org/:project/:node/:attribs` is unauthenticated — a node has no credential to
 offer for it. Uploading and deleting need `OTAUPDATE`. All OTA paths are resolved and then checked
 to be inside their root. OTA requires HTTPS, so production runs behind a reverse proxy.
+Each request's outcome is kept in `node_ota` for the Nodes card (`lib/ota-status.js`), so that
+table is untrusted like `node_attempts`: a row is made only for an org and key that have a firmware
+file, and only for a well-formed node id, and is written only when it changes.
 
 ### Transport
 

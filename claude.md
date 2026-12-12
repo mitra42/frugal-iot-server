@@ -502,6 +502,11 @@ The platform-to-platform API of API.md is not there: it is a router built by
 - Upload via admin dashboard (`POST /ota_update`)
 - Files stored in `ota/{org}/{project}/`
 - Devices fetch latest via `GET /ota_update/{org}/{project}/{node}/{attribs}`
+- A file bigger than the node's OTA slot (its `x-ESP32-free-space` / `x-ESP8266-free-space` header)
+  is not sent: 304, and logged "NOT SENT". The node would refuse it anyway, saying why only on serial
+  - an S2 Mini flashed before `min_spiffs` has 1,310,720-byte slots. Each node's outcome (`current`,
+  `sent`, `too_big`) and when it last updated is kept in `node_ota`, written only on a change, and
+  shown in the Nodes card's Firmware column (`lib/ota-status.js`)
 
 ## Known Limitations (See API.md Section 11)
 

@@ -284,3 +284,19 @@ CREATE TABLE IF NOT EXISTS `language_requests` (
   `last_seen` INTEGER NOT NULL,
   `supported` INTEGER NOT NULL -- 1 if the client had a file for it at the last count
 );
+
+-- Each node's latest firmware update outcome, for the Nodes card - see lib/ota-status.js. Written
+-- only when it changes, so a node checking hourly with nothing new costs no write. Keyed by
+-- (org, nodeid) like node_attempts, as a node states its own project; untrusted like it too.
+CREATE TABLE IF NOT EXISTS `node_ota` (
+  `org` TEXT NOT NULL,
+  `project` TEXT NOT NULL DEFAULT '',
+  `nodeid` TEXT NOT NULL,
+  `md5` TEXT NOT NULL DEFAULT '',  -- what the node said it runs
+  `result` TEXT NOT NULL,          -- current, sent or too_big
+  `offered_size` INTEGER,          -- bytes of the file it would be offered
+  `free_space` INTEGER,            -- bytes its OTA slot takes, as it said; NULL if it did not
+  `changed_at` INTEGER NOT NULL,   -- when any of these last changed
+  `updated_at` INTEGER,            -- when it was first seen running new firmware
+  UNIQUE(`org`, `nodeid`)
+);

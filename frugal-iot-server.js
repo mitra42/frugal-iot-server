@@ -118,6 +118,7 @@ import { enrol, ENROL, enrolmentSecretsFor, makeRateLimiter, forgetNode, formerP
 import { deleteRetained, clearRetainedUnder } from './lib/retained.js';
 import { replicaFor, bridgeForToken, noteBridgePull, startReplica } from './lib/replica.js';
 import { addMissingColumns } from './lib/schema-columns.js';
+import { OTA, otaDecision, recordOta, readOta, forgetOta } from './lib/ota-status.js';
 import { createTokenRouter, migrateTokens } from './lib/tokens.js';
 import { createLoggerClient } from './lib/logger-client.js';
 import { createMcpRouter } from './lib/mcp.js';
@@ -126,7 +127,7 @@ import { createMcpLog, startMcpLogPruning } from './lib/mcp-log.js';
 import { createPushManager } from './lib/farm-platform-push.js';
 import { APIError } from './lib/api-errors.js';
 
-import { access, constants, createReadStream, mkdir, readdir, readFile, rm } from 'fs'; // https://nodejs.org/api/fs.html
+import { access, constants, createReadStream, mkdir, readdir, readFile, rm, stat } from 'fs'; // https://nodejs.org/api/fs.html
 import { createGunzip } from 'zlib'; // https://nodejs.org/api/zlib.html - for serving compressed readings
 import { startHousekeeping } from './lib/housekeeping.js';
 import { createTileCache, parseTile, startTileHousekeeping } from './lib/tiles.js';
@@ -372,9 +373,23 @@ function send_nodes_list(req, res) {
           asked_at: a.at, asked_from: a.from, asked_reason: a.reason, asked_count: a.count,
         });
       }
-      const rows = [...byId.values()].sort((x, y) =>
-        (x.project || '').localeCompare(y.project || '') || x.nodeid.localeCompare(y.nodeid));
-      res.status(200).json(rows);
+      readOta(db, org, (oerr, otas) => {
+        if (oerr) { return res.status(500).send(oerr.message); }
+        for (const o of otas) {
+          const ota = { ota_result: o.result, ota_size: o.offered_size, ota_free: o.free_space,
+            ota_changed_at: o.changed_at, ota_updated_at: o.updated_at };
+          if (byId.has(o.nodeid)) {
+            Object.assign(byId.get(o.nodeid), ota);
+          } else {
+            // Updating its firmware, but on a shared login rather than one of its own
+            byId.set(o.nodeid, { project: o.project, nodeid: o.nodeid, lora: 0, enrolled_at: null,
+              state: 'unenrolled', ...ota });
+          }
+        }
+        const rows = [...byId.values()].sort((x, y) =>
+          (x.project || '').localeCompare(y.project || '') || x.nodeid.localeCompare(y.nodeid));
+        res.status(200).json(rows);
+      });
     });
   });
 }
@@ -1048,13 +1063,25 @@ mqttLogger.readYamlConfig('.', (err, configobj) => {
             res.sendStatus(304);
           } else {
             if (path) {
-              calculateFileMd5(path, (err, md5) => {
-                console.log(req.params.node, ": found OTA file at", path, "with ", (md5 === currentMD5) ? "matching " : "different ","MD5=", md5);
-                if (md5 === currentMD5) {
-                  res.sendStatus(304);
-                } else {
-                  res.sendFile(path);
-                }
+              // The node's OTA slot, which an image must fit - see lib/ota-status.js
+              const freeSpace = Number(req.headers['x-esp8266-free-space'] || req.headers['x-esp32-free-space']);
+              stat(path, (serr, st) => {
+                calculateFileMd5(path, (err, md5) => {
+                  const fileSize = (!serr && st) ? st.size : 0;
+                  const result = otaDecision({ fileMd5: md5, fileSize, nodeMd5: currentMD5, freeSpace });
+                  console.log(req.params.node, ": found OTA file at", path, "with ", (md5 === currentMD5) ? "matching " : "different ","MD5=", md5,
+                    (result === OTA.TOO_BIG) ? `- NOT SENT: ${fileSize} bytes, node has room for ${freeSpace}` : '');
+                  if (db) {
+                    recordOta(db, { org: req.params.org, project: req.params.project, nodeid: req.params.node,
+                      result, nodeMd5: currentMD5, fileSize, freeSpace, now: Date.now() },
+                      (rerr) => { if (rerr) console.error("OTA status not recorded:", rerr.message); });
+                  }
+                  if (result === OTA.SENT) {
+                    res.sendFile(path);
+                  } else {
+                    res.sendStatus(304);
+                  }
+                });
               });
             } else { // None of the paths matched
               console.log(req.params.node, ": No OTA file for", req.url);
@@ -1810,10 +1837,14 @@ mqttLogger.readYamlConfig('.', (err, configobj) => {
             if (!project || !nodeid) {
               return res.status(400).json({ error: 'project and nodeid are required' });
             }
+            // Its firmware record too - the only thing a node on a shared login has here to forget
+            forgetOta(db, req.params.org, nodeid, (oerr, otaChanges) => {
             forgetNode(db, req.params.org, project, nodeid, (err, changes) => {
-              if (err) { return res.status(500).json({ error: err.message }); }
+              if (err || oerr) { return res.status(500).json({ error: (err || oerr).message }); }
               if (!changes) {
-                return res.status(404).json({ error: `No enrolled node ${project}/${nodeid}` });
+                return otaChanges
+                  ? res.status(200).json({ reset: `${req.params.org}/${project}/${nodeid}`, message: 'Forgotten.' })
+                  : res.status(404).json({ error: `No enrolled node ${project}/${nodeid}` });
               }
               console.log("Node reset by", req.user.username, "-", req.params.org, project, nodeid);
               // Remove the broker account too. Best effort: enrolling recreates it, and
@@ -1827,6 +1858,7 @@ mqttLogger.readYamlConfig('.', (err, configobj) => {
                     : 'Forgotten. The node will enrol again and be issued a new credential.',
                 });
               });
+            });
             });
           },
         );
