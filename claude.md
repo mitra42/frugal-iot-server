@@ -253,9 +253,16 @@ Each is compared in the way it is allowed to differ, and what is printed is the 
   normalised, because the installer rewrites those for wherever the server went.
 * The AP watchdog files only if the watchdog unit exists - most machines have no setup network.
 
-The schema files in `config.d/schema/` are one of two things `frugal-iot-init` updates by itself: when
-every local line is still in the release's version, the release only added to it, and installing
-it loses nothing. Otherwise it keeps the local copy and shows just the lines the release lacks.
+The schema files in `config.d/schema/` are one of two things `frugal-iot-init` updates by itself. It
+always installs the release's version, as the server reads this copy and not the package's. When the
+local copy had lines the release lacks, it goes to `./config-backups/` first - NOT beside the file,
+as the logger loads every file in `config.d` whatever its name - and those lines are shown. Until
+2026-12-12 such a copy was kept, which left production on the 2.1.1 schema after the 2.1.2 upgrade
+removed `control_oled_loramesher` and the `loramesher` card entry.
+
+`frugal-iot-init` prints only what it changed or what needs attention (`say`/`section` at the top of
+`scripts/init.zsh`): a "kept (already present)" line for every file buried the one line that
+mattered. A run with nothing to do prints `Nothing to change`.
 
 The settings files (`config.yaml`, `config.d/server.yaml`, `mqtt.yaml`, `logger.yaml`, `email.yaml`,
 `mapping.yaml`) are never updated, but `frugal-iot-init` names any setting the release's copy has and

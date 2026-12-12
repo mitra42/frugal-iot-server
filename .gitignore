@@ -71,3 +71,6 @@ config.d/secrets.yaml
 
 # Access keys and credentials
 firebase-service-account.json
+
+# Old schema copies frugal-iot-init replaced - see scripts/init.zsh
+config-backups/

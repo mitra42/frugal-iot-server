@@ -1488,6 +1488,8 @@ npm ls frugal-iot-server
 ```
 
 `frugal-iot-init` leaves your own files alone, with two exceptions, and tells you what differs.
+It prints only what it changed or what needs looking at - a run with nothing to do says
+`Nothing to change`, and anything it does print is worth reading.
 
 **`package.json`** in the install directory gets the `overrides` section from frugal-iot-server's
 own. These pin transitive dependencies (such as `uuid`, deep below the logger) to versions without
@@ -1496,11 +1498,13 @@ known vulnerabilities. npm only reads `overrides` from the top-level project, wh
 of the same release does not. When it adds or changes one it prints `set ./package.json override ...`
 and runs `npm install` to apply it; `npm audit` should then come back clean.
 
-**The sensor schema** under `config.d/schema/` is the other. If every line of your copy is still
-in this release's version, all the release did was add to it, so it installs the new one and says
-`updated ... (this release only adds to it)`. If your copy has lines the release does not, it keeps
-yours and shows just those lines: if you added them, that is exactly right; if you did not, this
-release changed or removed them, and it prints the `cp` that takes its version.
+**The sensor schema** under `config.d/schema/` is the other. It belongs to the release - the server
+reads this copy, not the package's - so when the release's version differs, init installs it. If
+every line of your copy is still in the new one, all the release did was add, and it says
+`updated ... (this release only adds to it)`. If your copy had lines the new one does not, the
+release changed or removed them, or you added them: it keeps your copy under `./config-backups/`
+and shows just those lines, so you can put back any of your own. Until 2.1.3 it kept your copy
+instead, which left a server on the old schema after an upgrade that removed a line.
 
 **The broker's configuration** is compared setting by setting across every file the broker reads,
 wherever they are - one `frugal-iot.conf` from the installer, or several files in

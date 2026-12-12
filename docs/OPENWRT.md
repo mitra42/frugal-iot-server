@@ -222,8 +222,8 @@ Three things it reports rather than does, so read what it prints:
 * **`frugal-iot-init` may list broker settings or access-list lines as missing**, and advise
   `systemctl`. Ignore that too: it runs before the installer updates the broker, and the installer's
   next steps install them, saying if any cannot be (an access list with rules you added by hand is
-  left for you, with the missing lines named). What `init` says it kept of your **own** files, and
-  any new setting it says your `config.d/*.yaml` lacks, is worth reading - an upgrade never changes
+  left for you, with the missing lines named). What `init` says about the schema (lines only your
+  old copy had, kept under `./config-backups/`), and any new setting it says your `config.d/*.yaml` lacks, is worth reading - an upgrade never changes
   your settings, so a new one runs on its default until you add it.
 * **A router first installed with a release before 2.0.14 still has the organization's old shared broker
   account**, named after the organization. Nothing uses it any more, but it can read and publish

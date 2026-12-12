@@ -8,8 +8,13 @@
 #   npx --no frugal-iot-init          # after: npm install frugal-iot-server
 #   scripts/init.zsh             # in a git clone, where the config files are already present
 #
-# Safe to run again: existing files are left exactly as they are, only missing ones are added,
-# so it can also be used after an upgrade to pick up newly added configuration files.
+# Safe to run again, and meant to be run after every upgrade: missing files are added, and existing
+# ones are left as they are - except the schema, which belongs to the release, so a changed one is
+# installed with the old copy kept beside it (see copy_if_missing).
+#
+# Quiet about what it leaves alone: it prints only what it changed and what needs looking at, so
+# that those stand out. "kept ... (already present)" for every file used to bury the one line that
+# mattered - a schema file kept from the release before (2026-12-12).
 
 set -euo pipefail
 
@@ -27,20 +32,35 @@ if [[ ! -f "${PKG}/frugal-iot-createdb.sql" ]]; then
   exit 1
 fi
 
+# say <line>: print an outcome under the current section's heading, printing the heading first if
+# this is the section's first line - so a section where nothing happened prints nothing at all.
+SECTION=""
+SAID=0
+section() { SECTION=$1; }
+say() {
+  if [[ -n "$SECTION" ]]; then echo "$SECTION"; SECTION=""; fi
+  echo "$@"
+  SAID=1
+}
+
 # ---- 1. Configuration files, copied only if not already here ----
-COPIED=()      # which files this run actually created, so existing ones are never rewritten below
-DIFFER_TO=()   # files kept that no longer match what this release ships, and where to compare them
-DIFFER_FROM=()
-DIFFER_OURS=() # ...and the lines in each that this release does not have
+COPIED=()        # which files this run actually created, so existing ones are never rewritten below
+REPLACED_TO=()   # schema files replaced by the release's, where the old copy went, and the lines
+REPLACED_BAK=()  # that were only in the old copy
+REPLACED_OURS=()
 # copy_if_missing <packaged file> <local file> [compare]
-# "compare" is for a file a release extends - the schema - and that someone may also have added to
-# here. When it differs, the question is whether this copy has anything the release does not:
-#  - nothing: every line here is still in the release's version, so all the release did was add
-#    (a new sensor type, a new field). Installing it loses nothing, so it is installed. Asking
-#    instead was a question with only one answer, put to someone who then had to read a diff of a
-#    file they never touched to find that out.
-#  - something: either it was added here, or the release changed or removed it - and only a person
-#    can tell which. So it is kept, and those lines, and only those, are shown.
+# "compare" is for a file the release owns - the schema - but that someone may also have added to
+# here. When it differs, the release's version is installed either way, because the server reads
+# this copy and not the package's:
+#  - nothing here that the release lacks: all the release did was add (a new sensor type, a new
+#    field), so installing it loses nothing.
+#  - something: either it was added here, or the release changed or removed it. Until 2026-12-12
+#    the copy was KEPT and those lines shown, on the grounds that only a person can tell which -
+#    and an upgrade that removed a line left the server on the old schema, with one line among
+#    dozens saying so. The usual case is the release's change, so the release's version goes in,
+#    the old copy is kept in ./config-backups/, and the lines only it had are shown, so one that
+#    was added here can be put back. NOT beside the file: the server loads every file in config.d
+#    whatever its name, so a devices.yaml.bak there would be read as part of the schema.
 # Only pass "compare" for files like that - config.yaml, mqtt.yaml and server.yaml are this
 # installation's own settings, so of course they differ, and warning about them every time would
 # train you to ignore the warning that matters.
@@ -53,24 +73,24 @@ copy_if_missing() {
     if [[ "$compare" == settings && -e "$from" ]]; then
       new=$(node "${PKG}/scripts/settings-missing.js" "$from" "$to") || true
       if [[ -n "$new" ]]; then
-        echo "  kept    ${to} - it does not set: ${(j:, :)${(f)new}}"
-        echo "          the server uses the default for each; to change one, copy it from ${from}"
-      else
-        echo "  kept    ${to} (already present)"
+        say "  kept    ${to} - it does not set: ${(j:, :)${(f)new}}"
+        say "          the server uses the default for each; to change one, copy it from ${from}"
       fi
     elif [[ "$compare" == compare && -e "$from" ]] && ! cmp -s "$from" "$to"; then
       ours=$(diff "$to" "$from" | sed -n 's/^< //p') || true
       if [[ -z "$ours" ]]; then
         cp "$from" "$to"
-        echo "  updated ${to} (this release only adds to it)"
+        say "  updated ${to} (this release only adds to it)"
       else
-        DIFFER_TO+=("$to")
-        DIFFER_FROM+=("$from")
-        DIFFER_OURS+=("$ours")
-        echo "  kept    ${to} (has lines this release does not - see below)"
+        local bak="./config-backups/${to#./}.$(date +%Y%m%d%H%M%S)"
+        mkdir -p "${bak:h}"
+        cp "$to" "$bak"
+        cp "$from" "$to"
+        REPLACED_TO+=("$to")
+        REPLACED_BAK+=("$bak")
+        REPLACED_OURS+=("$ours")
+        say "  updated ${to} (this release changes it - old copy in ./config-backups, see below)"
       fi
-    else
-      echo "  kept    ${to} (already present)"
     fi
   elif [[ -e "$from" ]]; then
     mkdir -p "${to:h}"
@@ -80,11 +100,11 @@ copy_if_missing() {
     # "/" 404ed. -R for a directory, so a failure here cannot strand a half-initialised install.
     if [[ -d "$from" ]]; then cp -R "$from" "$to"; else cp "$from" "$to"; fi
     COPIED+=("$to")
-    echo "  created ${to}"
+    say "  created ${to}"
   fi
 }
 
-echo "Configuration:"
+section "Configuration:"
 copy_if_missing "${PKG}/config.yaml" "./config.yaml" settings
 for f in logger.yaml mqtt.yaml server.yaml email.yaml mapping.yaml; do
   copy_if_missing "${PKG}/config.d/${f}" "./config.d/${f}" settings
@@ -141,10 +161,9 @@ user_secret: "$(randsecret)"
 YAML
   chmod 600 ./config.d/secrets.yaml
   COPIED+=("./config.d/secrets.yaml")
-  echo "  created ./config.d/secrets.yaml (generated secrets, mode 600)"
+  say "  created ./config.d/secrets.yaml (generated secrets, mode 600)"
 else
   chmod 600 ./config.d/secrets.yaml
-  echo "  kept    ./config.d/secrets.yaml (already present)"
 fi
 
 # ---- 1a. Point server.yaml at the web client this instance actually has ----
@@ -173,29 +192,26 @@ nodemodulesdir: ./node_modules
 publicdir: ./node_modules/frugal-iot-server/public
 privatedir: ./node_modules/frugal-iot-server/private
 YAML
-  echo "  set     ./config.d/server.yaml to serve the client from ./node_modules"
+  say "  set     ./config.d/server.yaml to serve the client from ./node_modules"
 fi
 
 # ---- 2. Directories this instance writes to ----
-echo "Directories:"
+section "Directories:"
 for d in config.d/organizations data ota; do
-  if [[ -d "$d" ]]; then
-    echo "  kept    ${d}/ (already present)"
-  else
+  if [[ ! -d "$d" ]]; then
     mkdir -p "$d"
-    echo "  created ${d}/"
+    say "  created ${d}/"
   fi
 done
 
 # ---- 3. Database - creating tables it does not have yet, leaving any data alone ----
-echo "Database:"
-if [[ -f "$DB" ]]; then
-  sqlite3 "$DB" < "${PKG}/frugal-iot-createdb.sql"
-  echo "  updated ${DB} (added any missing tables, existing data untouched)"
-else
-  sqlite3 "$DB" < "${PKG}/frugal-iot-createdb.sql"
-  echo "  created ${DB}"
-fi
+section "Database:"
+# Every run applies the CREATE TABLE IF NOT EXISTS script, which adds any table a release brought
+# and touches nothing else - so on an existing database there is nothing worth saying.
+FRESH_DB=0
+[[ -f "$DB" ]] || FRESH_DB=1
+sqlite3 "$DB" < "${PKG}/frugal-iot-createdb.sql"
+(( FRESH_DB )) && say "  created ${DB}"
 
 # ---- 3a. Schema changes that CREATE TABLE IF NOT EXISTS cannot make ----
 # Adding permissions.project needs the UNIQUE constraint changed as well, and SQLite cannot alter a
@@ -207,15 +223,13 @@ if ! print -r -- "$PERM_COLS" | grep -qx project; then
   DB_BACKUP="${DB}.bak-$(date +%Y%m%d%H%M%S)"
   cp "$DB" "$DB_BACKUP"
   if sqlite3 "$DB" < "${PKG}/scripts/migrate-permissions-project.sql"; then
-    echo "  updated ${DB} (added permissions.project; existing rows are organization-wide)"
-    echo "          previous copy kept at ${DB_BACKUP}"
+    say "  updated ${DB} (added permissions.project; existing rows are organization-wide)"
+    say "          previous copy kept at ${DB_BACKUP}"
   else
     echo "  ERROR: failed to add permissions.project to ${DB}" >&2
     echo "         the database is unchanged; a copy from before the attempt is at ${DB_BACKUP}" >&2
     exit 1
   fi
-else
-  echo "  kept    ${DB} permissions.project (already present)"
 fi
 
 # ---- 3b. Dependency overrides, which npm reads only from THIS directory's package.json ----
@@ -229,7 +243,7 @@ fi
 # The release's value replaces a different one here: these exist to raise a floor, and a stale one
 # would bring the vulnerability back. One a release drops is left in place - it is harmless.
 if [[ "$PKG" == */node_modules/frugal-iot-server && -f ./package.json ]]; then
-  echo "Dependencies:"
+  section "Dependencies:"
   OVR_SET=$(node -e '
     const fs = require("fs");
     const want = JSON.parse(fs.readFileSync(process.argv[1])).overrides || {};
@@ -244,13 +258,11 @@ if [[ "$PKG" == */node_modules/frugal-iot-server && -f ./package.json ]]; then
   ' "${PKG}/package.json") || OVR_SET="ERROR"
   if [[ "$OVR_SET" == ERROR ]]; then
     echo "  ERROR: could not read or update ./package.json - its overrides are unchanged" >&2
-  elif [[ -z "$OVR_SET" ]]; then
-    echo "  kept    ./package.json overrides (already present)"
-  else
-    for l in ${(f)OVR_SET}; do echo "  set     ./package.json override ${l}"; done
+  elif [[ -n "$OVR_SET" ]]; then
+    for l in ${(f)OVR_SET}; do say "  set     ./package.json override ${l}"; done
     # The override changes nothing in node_modules until npm installs again
     if npm install --no-fund --no-audit; then
-      echo "  updated ./node_modules to match"
+      say "  updated ./node_modules to match"
     else
       echo "  ERROR: npm install failed - run it again in $(pwd) before restarting the server" >&2
     fi
@@ -341,20 +353,21 @@ if [[ -n "$WATCHDOG_UNIT" ]]; then
   check_installed "${PKG}/extras/frugaliot-ap-watchdog" /usr/local/sbin/frugaliot-ap-watchdog exact
 fi
 
-if (( ${#DIFFER_TO} )); then
+if (( ${#REPLACED_TO} )); then
+  SAID=1
   echo
-  echo "Kept as you have them, because they have lines this release's version does not:"
-  for i in {1..${#DIFFER_TO}}; do
-    echo "  ${DIFFER_TO[$i]}"
-    print -r -- "${DIFFER_OURS[$i]}" | head -10 | sed 's/^/      /'
-    (( $(print -r -- "${DIFFER_OURS[$i]}" | wc -l) > 10 )) && echo "      ..."
+  echo "Schema files replaced by this release's version. These lines were only in the old copy:"
+  for i in {1..${#REPLACED_TO}}; do
+    echo "  ${REPLACED_TO[$i]}   (old copy: ${REPLACED_BAK[$i]})"
+    print -r -- "${REPLACED_OURS[$i]}" | head -10 | sed 's/^/      /'
+    (( $(print -r -- "${REPLACED_OURS[$i]}" | wc -l) > 10 )) && echo "      ..."
   done
-  echo "If you added those, nothing needs doing. If you did not, this release changed or removed"
-  echo "them, and taking its version is safe:"
-  for i in {1..${#DIFFER_TO}}; do echo "  cp ${DIFFER_FROM[$i]} ${DIFFER_TO[$i]}"; done
+  echo "Usually that is just what the release changed or removed, and nothing needs doing. If you"
+  echo "added any of them yourself, copy them back from the old copy. Then restart the server."
 fi
 
 if [[ -n "$BROKER_FINDINGS" ]]; then
+  SAID=1
   echo
   echo "The broker's configuration, compared setting by setting with this release's"
   echo "extras/mosquitto.conf, across the ${#BROKER_CONF_FILES} file(s) it reads:"
@@ -372,9 +385,10 @@ if [[ -n "$BROKER_FINDINGS" ]]; then
   fi
 fi
 (( ${#BROKER_CONF_UNREADABLE} )) &&
-  { echo; echo "Broker configuration not readable as $(id -un), so the comparison above is incomplete: ${(j:, :)BROKER_CONF_UNREADABLE}"; }
+  { SAID=1; echo; echo "Broker configuration not readable as $(id -un), so the comparison above is incomplete: ${(j:, :)BROKER_CONF_UNREADABLE}"; }
 
 if (( ${#STALE} )); then
+  SAID=1
   echo
   echo "Installed elsewhere from extras/, and different from this release:"
   for i in {1..${#STALE}}; do
@@ -387,13 +401,21 @@ if (( ${#STALE} )); then
 fi
 
 if (( ${#UNREADABLE} )); then
+  SAID=1
   echo
   echo "There, but not readable as $(id -un) without a sudo password, so not compared: ${(j:, :)UNREADABLE}"
   echo "To compare them too: sudo -v, then run this again"
 fi
 
-echo
-echo "Ready. Next:"
-echo "  npx --no frugal-iot-setpassword superuser <password>            # so you can log in as the administrator"
-echo "  npx --no frugal-iot-addorganization <org-id> <name> <email> <phone> <login-password>"
-echo "  npx --no frugal-iot-server                                      # start it"
+if (( FRESH_DB )); then
+  echo
+  echo "Ready. Next:"
+  echo "  npx --no frugal-iot-setpassword superuser <password>            # so you can log in as the administrator"
+  echo "  npx --no frugal-iot-addorganization <org-id> <name> <email> <phone> <login-password>"
+  echo "  npx --no frugal-iot-server                                      # start it"
+elif (( SAID )); then
+  echo
+  echo "Restart the server for any of the above to take effect."
+else
+  echo "Nothing to change - this directory is up to date with the release."
+fi
