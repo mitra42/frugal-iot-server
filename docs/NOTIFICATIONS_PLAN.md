@@ -16,11 +16,11 @@ card UI design (`frugal-iot-client/docs/CARDS_UX.md`) lists alerts and notificat
 - **A service worker at scope `/`** (`public/service-worker.js`) and `public/manifest.json`. Web Push
   needs exactly that; it has `install`, `activate` and `fetch` handlers today, and needs `push` and
   `notificationclick`.
-- **The logger sees every reading**, runs in this process (`frugal-iot-server.js:154`), and keeps the
-  current value of every topic in `currentValue`, parameters included.
+- **The logger sees every reading**, runs in this process (`frugal-iot-server.js:154`), keeps the
+  current value of every topic in `currentValue`, and already knows which deliveries are retained
+  replays (it declines to log them) - which N-5 relies on.
 - **`notification_queue` and `lib/farm-platform-push.js`** are a different thing - pushing to external
-  farm platforms, never reviewed. Nothing here reuses them; the new tables get names that cannot be
-  confused with them (N-9).
+  farm platforms, never reviewed. Nothing here uses them (N-9).
 
 ## N-1 A rule is not a field's max/min
 
@@ -29,13 +29,10 @@ A field's `max`/`min` are UX constraints - the range a sensor can read, what a g
 is more than one per field. So rules are their own objects, with their own limits, and never read
 `max`/`min`.
 
-**Flagged, not part of this plan:** `lib/mcp.js:75` tells Claude the opposite - that `max`/`min` are
-"configured thresholds" and "too high means above that configured max", and `summarize_field` uses
-them as the default threshold (`lib/mcp.js:292`). If N-1 is right, the MCP wording, and
-`logger-client.js:237`, want correcting. Once rules exist, a rule's limit is what MCP should offer as
-a threshold instead.
-
-Mitra: Please fix this. 
+The MCP tools used to say the opposite, and `summarize_field` defaulted to a node's max as its
+threshold. Fixed on this branch: `describe_node` reports `display_range`, and `summarize_field` only
+measures time beyond a threshold it is given. Once rules exist, the limits in a node's rules are what
+MCP could offer as thresholds.
 
 ## N-2 A rule is a structured tree, never code
 
@@ -45,45 +42,65 @@ The meaning needs to grow beyond one comparison, for example:
 (dev/lotus/esp32-1234/sht/temperature > 20) and (dev/lotus/esp32-abcd/tank/level < 10)
 ```
 
-It is stored as **JSON**, and evaluated by a small interpreter in the logger:
+It is stored as **JSON** and evaluated by a small interpreter in the logger - not a JavaScript
+expression, even one only the back end writes. The database is restored from backups
+(`BACKUP_PLAN.md`), edited by hand in an emergency, and might one day be imported from another server;
+anything that turns a stored string into code makes each of those a way to run code on the server. An
+interpreter for the grammar below is a few dozen lines and needs no sandbox.
+
+### The grammar
+
+Every node is `{op, args}`, and there are two kinds: a **value** (a number) and a **condition** (true or
+false). A rule is a condition.
+
+| Kind | Node | Meaning |
+| --- | --- | --- |
+| value | `3` | a constant |
+| value | `{topic: "dev/lotus/esp32-1234/sht/temperature"}` | the latest reading |
+| value | `{op: "+" \| "-" \| "*" \| "/", args: [v, v]}` | arithmetic |
+| condition | `{op: ">" \| "<" \| ">=" \| "<=" \| "==" \| "!=", args: [v, v], hysteresis?}` | compare two values |
+| condition | `{op: "and" \| "or", args: [c, ...]}`, `{op: "not", args: [c]}` | combine |
+| condition | `{op: "stale", topic, seconds}` | no reading for that long - the device has gone quiet (N-5) |
+| condition | `{op: "for", args: [c], seconds}` | `c` has held continuously that long - one spike does not alert |
+
+So the example above is:
 
 ```json
-{ "and": [
-  { "topic": "dev/lotus/esp32-1234/sht/temperature", "op": ">", "value": 20, "hysteresis": 1 },
-  { "topic": "dev/lotus/esp32-abcd/tank/level",      "op": "<", "value": 10 }
+{ "op": "and", "args": [
+  { "op": ">", "args": [{ "topic": "dev/lotus/esp32-1234/sht/temperature" }, 20], "hysteresis": 1 },
+  { "op": "<", "args": [{ "topic": "dev/lotus/esp32-abcd/tank/level" }, 10] }
 ] }
 ```
 
-Not a JavaScript expression, even one only the back end writes. The database is restored from
-backups (`BACKUP_PLAN.md`), edited by hand in an emergency, and might one day be imported from
-another server; anything that turns a stored string into code makes each of those a way to run code
-on the server. An interpreter for the grammar below is a few dozen lines, and needs no sandbox.
+and "inside is more than 3 degrees warmer than outside" is:
 
-The grammar, to start:
-
-| Node | Meaning |
-| --- | --- |
-| `{topic, op, value, hysteresis?}` | compare a reading with a constant; `op` is `>` `<` `>=` `<=` `==` `!=` |
-| `{topic, op, topic2}` | compare two readings (inside vs outside temperature) |
-| `{stale: topic, seconds}` | no reading for that long - the device has gone quiet (N-5) |
-| `{and: [...]}`, `{or: [...]}`, `{not: x}` | combine |
-| `{for: x, seconds}` | `x` has held continuously for that long - stops one spike from alerting |
-
-The server validates a rule against this grammar (and against N-7) on every write, and turns it into
-text for display (`Tank level < 10 and Temperature > 20`), using each topic's name. The client never
-sends anything but this JSON; the server never stores anything it has not validated.
-
-Mitra: If the client understands the JSON, then it can probably turn it into text as it has things like `usableName`
-
-Later, if needed: arithmetic (`a - b > 5`), rate of change, time of day. Each is a new node type, so
-old rules keep their meaning.
-
-Mitra: lets think about the json and the grammar. For example could have { topic, op='+', constant or value} then combine them as eg 
+```json
+{ "op": ">", "args": [
+  { "topic": "dev/lotus/esp32-1234/sht/temperature" },
+  { "op": "+", "args": [{ "topic": "dev/lotus/esp32-abcd/sht/temperature" }, 3] }
+] }
 ```
-{ and: [
-	{ topic: 'foo', op '>', expr: { topic, op='+', value: 3 } } }
-]}
-```
+
+Rules for the interpreter:
+
+- **A missing reading is unknown, not false**, and so is anything computed from it. `and`/`or` use
+  three values (false `and` unknown is false; true `or` unknown is true), and a rule that is unknown
+  neither fires nor clears. A device that has never reported cannot raise an alarm, and one that goes
+  quiet is what `stale` is for.
+- **The server validates every write** against the grammar - kinds in the right places, known ops,
+  topics the author may read (N-7) - and bounds its size (depth, number of topics) so evaluation stays
+  cheap. It never stores anything it has not validated; the client sends nothing but this JSON.
+- Later, if wanted: `min`, `max`, `abs`, rate of change, time of day. Each is a new op, so old rules keep
+  their meaning.
+
+### Showing a rule as text
+
+Both ends turn a rule into text, for different purposes:
+
+- **The client**, for the card and the editor: it has `usableName` for every topic, so
+  `Tank level < 10 and Temperature > 20` reads in the names people already see.
+- **The server**, for a notification's text when the rule has no label of its own (N-8a): from the
+  schema's names, through the logger's `schemaModule`.
 
 ## N-3 Evaluated in the logger, delivered by the server
 
@@ -91,7 +108,6 @@ Mitra: lets think about the json and the grammar. For example could have { topic
   stream of readings, it emits `fired` and `cleared`. It indexes rules by the topics they mention, so a
   reading only re-evaluates the rules that read it, and a timer (once a minute is enough) re-evaluates
   rules with `stale` or `for`. Testable with no server, the way the client's data tree is.
-  
 - **`frugal-iot-server`** owns everything with a user in it: the rules in SQLite, who may make and see
   them (N-7), push subscriptions, the channels (N-8), and the log of what fired (N-9). It loads rules
   into the logger at startup and on every change.
@@ -112,85 +128,98 @@ Around that:
 People turn notifications off the first time they are noisy, so these defaults matter more than any
 feature.
 
-## N-5 A restart is not an event
+## N-5 A restart is not an event; creating a rule is
 
-At startup the broker replays retained values, and the logger restarts with no rule state. The first
-evaluation of each rule after a restart **sets its state without firing** - otherwise every restart
-sends every alarm that happens to be true. 
-
-Mitra: agreed, note that we know when a state is replayed, the logger already uses that to avoid logging.  Maybe never trigger a rule based on a replayed state. 
-
-The same holds for a rule just created or edited: if it is
-already true, say so in the UI ("this is true now") rather than sending a notification.
-
-Mitra: I think its useful to send a notification if true at setup, its not noise then, its confirmation.  I also think its useful to have a way to test notification capability - especially if it can get blocked by permissions. Maybe a notification saying "Rule has been added: xxxxx "
-
-`stale` needs the same care: right after a restart, nothing has reported yet. A device counts as
-stale only once the server has been up longer than the rule's `seconds`.
+- **A retained delivery never fires a rule.** The logger already knows when a delivery is the broker
+  replaying its store rather than a node reporting; such a value updates what the rule reads but
+  cannot cause a transition. Only a live reading can.
+- **A rule's state survives a restart**, read back from its last `fired` or `cleared` in
+  `notification_log`. So a rule that fired before the restart and is still true does not fire again,
+  and one that became true while the server was down fires on the first live reading.
+- **`stale`** counts as true only once the server has been up longer than the rule's `seconds` - right
+  after a restart nothing has reported yet.
+- **Saving a rule sends a confirmation**: "Notification added: Soil dry and tank almost empty", with
+  "- true now" if it is. That is not noise, since the person just asked for it, and it is the first
+  test that notifications reach them at all - which is exactly what fails when a browser's permission
+  is off (N-6b).
 
 ## N-6 Edited on the back of a card
 
-Rules belong with the device they watch, so they are edited on the card's back - not in the admin
-tab, and not in a separate notifications page.
+Rules belong with the device they watch, so they start on the card's back.
 
-- **Simple, on the back**: a reading of this device, above/below, a value, and who hears (me / everyone
-  on the project). This covers most rules.
-- **Under ADVANCED**: hysteresis, cooldown, `for`, "tell me when it clears", and compound rules - a
-  second condition, possibly on another device, picked with something like `mqtt-choosetopic`.
+- **On the device's back**: the rules that mention this device, each as its label or its text, with a
+  mark while it is true and when it last fired; and a simple form - a reading of this device,
+  above/below, a value, a label - with Save. This covers most rules.
+- **ADVANCED opens the project's back on a Notifications section** with this rule at the top and
+  selected - the same move as the OTA list's ⚡ opening the Flash section (`frugaliot:flashfile`). That
+  section lists the rules this user receives in the project and is where hysteresis, cooldown, `for`,
+  "tell me when it clears", and compound rules (a second condition, perhaps on another device, picked
+  like `mqtt-choosetopic`) are edited. For an ADMIN it lists every rule in the project (N-7).
 - A compound rule shows on the back of **each** card it mentions, so it is found from either device.
-- The card's front can show a small mark while one of its rules is true.
-  
-Mitra: Agree on all, I think it reasonable that "ADVANCED" could open the admin tab with all rules for that user (in this project). With the new rule at the top and selected (if selection is relevant)? 
+- The card's front shows a small mark while one of its rules is true.
 
-**The first version looks like the hysteresis control.** `controlhysteresis` already has the shape of
-a simple rule - `now`, `greater`, `limit`, `hysteresis`, `out` - and its summary already reads as one
-(`MqttTopicGroupControlHysteresis.summaryText`). A server-side "notify" control with the same fields
-lets the card reuse that UI and its summary, with "notify" where `out` would drive a relay. The
-difference is that its settings go to the server, not the node (N-6a).
+**A form with Save, not live widgets.** The simple rule has the shape of `controlhysteresis` - reading,
+greater/less, limit, hysteresis - and its text can follow that control's summary. But the control's
+widgets are `MqttTransmitter`s that publish each change as it is made, while a rule is validated and
+saved as a whole. So it is a small light-DOM form that POSTs to the API; reusing the hysteresis UI
+means reusing its layout and summary, not its elements.
 
-Mitra: Agreed, whichever makes most sense from a code perspective - reusing this UI or building new. 
+### N-6a The server's rules do not live in the node's topics
 
-### N-6a The server's control does not live in the node's topics
+Tempting: let the rule publish `dev/lotus/esp32-1234/set/notify1/limit` so the existing widgets work
+unchanged. But the node owns its `set/` subtree - it subscribes to it, retains it, and would see a
+module it does not have - and MQTT ACLs say who may write a topic, not who may be told about it. So:
 
-Tempting: let the notify control publish `dev/lotus/esp32-1234/set/notify1/limit` so the existing
-widgets work unchanged. But the node owns its `set/` subtree - it subscribes to it, retains it, and
-would see a module it does not have - and MQTT ACLs say who may write a topic, not who may be told
-about it. So:
-
-- The rule is saved through a **REST API** (`/api/rules`), checked against N-7.
-
-  Mitra: Lets call it `/api/notifications` 
-
-- The client puts the server's rules into the data tree as groups on the node they mention, so the  card renders them like any other group and the widgets edit them; a change goes to the API instead  of being published. Where exactly that switch lives is the client's main design question
-  (`renderMaybeWired` is the one place widgets decide between input and display).
+- Rules are saved through a **REST API at `/api/notifications`**, checked against N-7.
+- The client keeps them on the data tree - `projectMt.notifications`, fetched with the project, and a
+  `nodeMt.notifications` getter for the rules that mention that node - so a card reads resolved values
+  and does not walk anything (the client's own rule).
+- The card front's "true now" mark needs the state to reach an open page. To start, fetch on load and
+  when a push arrives (the service worker can `postMessage` to open pages); live updates without a push
+  are a phase 2 question.
 
 ### N-6b Enabling notifications is per browser, not per card
 
-Push permission belongs to a browser on a device. The first time someone makes a rule that notifies
-them, the browser asks; after that, a project-level or user-level place lists the devices
-that receive notifications and lets them turn one off or send a test. iOS only offers push to an
-installed PWA, so on an iPhone that place says "Add to Home Screen first" instead of asking.
+Push permission belongs to a browser on a device. The first time someone saves a rule, the browser
+asks; after that, the Notifications section lists the browsers that receive this user's
+notifications, with a Test button and a way to remove one. iOS only offers push to an installed PWA,
+so on an iPhone that place says "Add to Home Screen first" instead of asking.
+
+**Quiet hours are the phone's job.** Do Not Disturb / Focus on iOS, Android, macOS and Windows silences
+web push like any app's notifications - delivered to the notification centre, without sound. So the
+server keeps no quiet hours; each person sets them per device, which is where they already do. The
+flip side: a web notification cannot break through Do Not Disturb (iOS critical alerts are for
+native apps only). On Android an installed PWA appears as an app, so it can probably be allowed
+through Do Not Disturb - to check. An alarm that must wake someone may be a reason for a later
+channel (N-8).
 
 ## N-7 Who may do what
 
-- A rule that notifies **only its author** needs READ on every project its topics are in.
-- A rule that notifies **everyone on a project** needs WRITE on that project - it changes what other people receive.
-  
-  Mitra: For now, only allow users to setup rules for themself.  Maybe a user with Admin should see the Advanced Rules list with names of who gets them and ability to send to another person (probably by duplicating the rule?)
+**Rules and subscribers are separate**: a rule belongs to a project, and a list of subscribers says who
+hears it. Creating a rule on a card makes a project rule and subscribes its author.
 
-- Anyone with READ on a project may subscribe to its project-wide rules, and unsubscribe themselves.
-  
-  Mitra: This is a slightly different design, where rules exist and then there is a list of subscribers, I think I prefer that .... in which case for normal users, creating a rule on a card adds a new project-wide rule, and subscribes themselves to it. 
-  
-- Delivery re-checks READ when sending, not only when the rule was made - a user who loses access stops receiving, without anyone remembering to delete their rules.
-- Possibly a new capability (`NOTIFY`, as `MCP` is one) so an organization can turn the whole thing off. Open question.
+Phase 1:
 
-Cross-project rules are allowed within one organization, subject to the above. Not across
-organizations.
+- Anyone with **READ** on every project a rule's topics are in may create it, and is its only
+  subscriber. No WRITE is needed - it changes nothing anyone else receives.
+- A rule's author, or an **ADMIN** on the project, may edit or delete it.
+- An ADMIN sees every rule in the project with its subscribers' names, and may add another person as a
+  subscriber - rather than duplicating the rule, so an edit reaches everyone on it. They need READ on
+  every project the rule reads.
+- Delivery re-checks READ when sending, not only when the rule was made - a user who loses access
+  stops receiving, without anyone remembering to delete their rules.
+- No new capability: READ, and ADMIN for managing other people's.
+
+Later: anyone with READ sees the project's rules and may subscribe or unsubscribe themselves.
+
+Cross-project rules are allowed within one organization. Not across organizations.
+
+A rule whose device has left the project stays, shown in the admin list as "device not in project"
+with a Delete button; it cannot fire, since nothing reports to it.
 
 ## N-8 Channels are adapters
 
-One event - rule, value(s), time, the card to open - and a channel per way of delivering it.
+One event - rule, label, value(s), time, the card to open - and a channel per way of delivering it.
 
 | Channel | Phase | Notes |
 | --- | --- | --- |
@@ -200,37 +229,50 @@ One event - rule, value(s), time, the card to open - and a channel per way of de
 | **SMS** | later | Paid, but reaches phones with no data plan. |
 | **Email** | later | Good for a daily digest rather than alarms. |
 
-A message's text is built at send time in the recipient's language, with the same per-language files the client uses (`frugal-iot-client/docs/LANGUAGES_PLAN.md`).
+### N-8a A rule has a label, in its author's words
 
-Mitra: Agreed, but maybe a rule needs an editable text field, so for example a rule like 
-".../soil/humidity > 10 and tank/level < 3" might get edited as "Soil dry and tank almost empty" 
-I think this will be important for low literacy users (which are a target demographic)
+A rule's text - `soil/humidity < 10 and tank/level < 3` - is for whoever wrote it. The person woken by
+it needs "Soil dry and tank almost empty". So each rule has an editable **label**, which is the
+notification's title, the rule's name on the card, and the `{{1}}` of a WhatsApp template. This
+matters most for low-literacy users, who are a target: the label is short, in their language, in their
+words. It is never translated - it is already in the language its author chose.
 
-Clicking a notification should open the dashboard on that card. The client has no URL for that
-today; `frugaliot:cardopen` does it from inside the page, so it needs a query parameter
-(`/dashboard/?project=…&node=…`) that fires it.
+The rest of a message - the values, "cleared", "Notification added" - is built at send time in the
+recipient's language, with the same per-language files the client uses
+(`frugal-iot-client/docs/LANGUAGES_PLAN.md`). With no label, the title is the rule's text (N-2).
 
-Mitra: When adding a URL to open a particular card, it would be good to add that functionality to  the Network display - so tapping a block opens that card. 
+An icon per rule, picked from a short list, may help as much as the label does - phase 2.
+
+### N-8b Opening the right card
+
+Clicking a notification opens the dashboard on that card. The client has no URL for that today;
+`frugaliot:cardopen` does it from inside the page, so it needs a query parameter
+(`/dashboard/?project=…&node=…`) that fires it. While there: tapping a device in the project's
+Network card should open that card too - the same event, from inside the page.
 
 ## N-9 Tables
 
 ```
-notify_rules          id, org, project, owner_id, audience ('me' | 'project'), definition JSON,
-                      label, enabled, cooldown_s, notify_cleared, created_at, updated_at
-notify_rule_topics    rule_id, topic_path            -- which cards show it; which projects N-7 checks
-notify_subscribers    rule_id, user_id, channel      -- who hears a project rule
-push_subscriptions    id, user_id, endpoint UNIQUE, p256dh, auth, user_agent, created_at,
-                      last_ok, last_error            -- one per browser; deleted when the push service says 410
-notify_log            id, rule_id, event ('fired' | 'cleared' | 'suppressed'), values JSON, at,
-                      sent, failed
+notification_rules        id, org, project, owner_id, definition JSON, label, enabled, cooldown_s,
+                          notify_cleared, created_at, updated_at
+notification_rule_topics  rule_id, topic_path        -- which cards show it; which projects N-7 checks
+notification_subscribers  rule_id, user_id, channel  -- who hears it
+push_subscriptions        id, user_id, endpoint UNIQUE, p256dh, auth, user_agent, created_at,
+                          last_ok, last_error        -- one per browser; deleted when the push service says 410
+notification_log          id, rule_id, event ('fired' | 'cleared' | 'suppressed' | 'added'),
+                          values JSON, at, sent, failed
 ```
 
-`notify_log` is both the history a card can show ("last fired Tuesday 14:02") and the first place to
-look when someone says they did not get an alert. Pruned after 90 days, like `logs/mcp/`.
+`notification_log` is the history a card shows ("last fired Tuesday 14:02"), each rule's state across a
+restart (N-5), and the first place to look when someone says they did not get an alert. Pruned after
+90 days, like `logs/mcp/` - keeping each rule's latest `fired`/`cleared` however old.
+
+The existing `notification_queue` is farm-platform's; when `farm-platform-push.js` is reviewed it
+should be renamed to say so.
 
 ## N-10 Not here: the server acting on devices
 
-A notify control shaped like the hysteresis control raises the obvious next step: let its `out` be
+A rule shaped like the hysteresis control raises the obvious next step: give it an `out` that is
 wired, so the server switches a pump. That is server-side automation, and it changes what happens when
 the server or the link is down - a node's own control keeps working offline, a server's does not.
 Worth its own plan; nothing in this one should rule it out.
@@ -238,31 +280,23 @@ Worth its own plan; nothing in this one should rule it out.
 ## Phases
 
 1. **One device, one person, Web Push.**
-   - Logger: rules module with the comparison, `stale` and `and/or/not` nodes; hysteresis, cooldown,
-     no firing on restart (N-4, N-5). Tests.
-   - Server: tables, `/api/rules`, VAPID, `/api/push/subscribe`, delivery with READ re-check, `notify_log`.
-   - Service worker: `push` and `notificationclick`; bump `CACHE_NAME`.
-   - Client: the simple rule on a card's back (hysteresis-control shaped), enabling push, a test
-     button, the `?node=` link.
-2. **Compound rules and sharing.** Cross-device conditions under ADVANCED, `for`, project-wide rules
-   and subscribing to them, the card front's mark, history on the card.
+   - Logger: rules module - values, comparisons, `and/or/not`, `stale`; three-valued; hysteresis,
+     cooldown; retained deliveries never fire; state loaded from outside (N-2, N-4, N-5). Tests.
+   - Server: tables, `/api/notifications` (rules, subscribe a browser, test), VAPID, delivery with READ
+     re-check, `notification_log`, the confirmation on save, text from a rule with no label.
+   - Service worker: `push` and `notificationclick`, `postMessage` to open pages; bump `CACHE_NAME`.
+   - Client: rules on the data tree; the simple form and list on a device's back; enabling push; the
+     Notifications section (this user's rules and browsers, Test); the `?node=` link and the Network
+     card's tap.
+2. **Compound rules and sharing.** Cross-device conditions and arithmetic in the Notifications
+   section, `for`, ADMIN's view with subscribers, the card front's mark, live state, icons.
 3. **Other channels.** Telegram, then WhatsApp; the user's phone number and consent; message templates
    per language.
 
 ## Open questions
 
-- A `NOTIFY` capability per organization, or just READ/WRITE (N-7)?
-  Mitra: just READ/WRITE 
-  
-- Default cooldown, and whether quiet hours belong in phase 1.
-  Mitra: I think quieting notifications is typically something done by a user on a  device i.e. a user says "Silent from 7p-7a". Does this interact with the phone, for example when my phone is in Silent it blocks notifications from all apps. 
-  
-- How the client's widgets save to `/api/rules` instead of publishing (N-6a).
-  
-  Mitra: Unsure how this is a problem? Just https 
-  
-- Whether a rule on a device that is removed from the project is deleted, disabled, or left to fail
-  N-7.
-  Mitra: I think a delete button is useful (on the page for admins. 
-- Whether to correct the MCP's reading of `max`/`min` now or when rules exist (N-1)
-  Mitra; now
+- Default cooldown: 1 hour to start.
+- Whether an installed Android PWA can be let through Do Not Disturb, and so whether an "alarm" channel
+  is needed sooner (N-6b).
+- Live "true now" on an open page without a push (N-6a) - poll, or the server publishing rule state
+  to a topic only it may write.
