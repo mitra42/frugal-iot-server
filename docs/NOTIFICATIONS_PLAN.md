@@ -1,6 +1,6 @@
 # Notifications - plan
 
-Status: plan, nothing built yet. Spans three repos: the rule engine goes in **frugal-iot-logger**, storage,
+Status: phase 1 started - the logger's rules module (`frugal-iot-logger/rules.js`) is written and tested; nothing else is built yet. Spans three repos: the rule engine goes in **frugal-iot-logger**, storage,
 permissions and delivery in **frugal-iot-server**, and the editing UI in **frugal-iot-client** (the
 back of a card). WhatsApp and other channels come later, behind the same engine (Phase 3).
 
@@ -295,7 +295,6 @@ Worth its own plan; nothing in this one should rule it out.
 
 ## Open questions
 
-- Default cooldown: 1 hour to start.
 - Whether an installed Android PWA can be let through Do Not Disturb, and so whether an "alarm" channel
   is needed sooner (N-6b).
 - Live "true now" on an open page without a push (N-6a) - poll, or the server publishing rule state
