@@ -116,8 +116,8 @@ frugal-iot-server/
   which brought hono, jose, ajv and zod onto every Pi for those four messages. Token of purpose `mcp` (`lib/tokens.js`) or a
   dashboard session; needs `MCP` and `READ` on each project it reads (`mayUseMCP`). Readings come
   through `lib/data-query.js`, so its limits and the read guard are shared with `GET /api/data`.
-  A node's configured min/max come from the logger's `getNodeState`, which needs a logger that keeps
-  six-level parameter topics in its current values.
+  A node's own min/max (its display range, never a threshold) come from the logger's `getNodeState`,
+  which needs a logger that keeps six-level parameter topics in its current values.
 - Each tool call is recorded by `lib/mcp-log.js` in `logs/mcp/<day>.jsonl`, outside `datadir`, mode
   600, pruned after 90 days. It is never served; `npx --no frugal-iot-mcp-log [days] [raw]` summarises
   it. A refused call is logged with its reason, which is the list of what to improve.

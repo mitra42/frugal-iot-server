@@ -108,14 +108,14 @@ describe('/mcp', () => {
   });
 
   describe('describe_node', () => {
-    it('fields with units, current value, configured thresholds and recorded days', async () => {
+    it('fields with units, current value, display range and recorded days', async () => {
       const { body } = await call('describe_node', { node: 'dev/lotus/a' });
       expect(body.name).toBe('Alpha');
       expect(body.location).toEqual({ lat: -8.5, lon: 115.2, source: 'set' });
       expect(body.modules.sht.name).toBe('SHT30');
       expect(body.modules.sht.fields.temperature).toEqual({
         name: 'Temperature', units: 'Cel', type: 'float', current: 20,
-        configured: { min: 10, max: 30 }, gauge_range: { min: 0, max: 50 },
+        display_range: { min: 10, max: 30 },
         recorded: { first_day: '2026-09-24', last_day: '2026-09-24', days: 1 },
       });
     });
@@ -150,17 +150,17 @@ describe('/mcp', () => {
   });
 
   describe('summarize_field', () => {
-    it('stats per node, and time above the configured max', async () => {
-      const { body } = await call('summarize_field', { devices: ['dev/lotus/+/sht/temperature'], from: String(DAY), to: String(DAY + 4 * H) });
-      const [a, b] = body.fields;
-      expect(a).toMatchObject({ device: 'dev/lotus/a', readings: 4, mean: 27.75, max: { value: 36 }, configured: { min: 10, max: 30 } });
-      expect(a.above).toMatchObject({ threshold: 30, from: 'configured max', readings: 2, hours: 2 });
+    it('stats per node, and time above a threshold given', async () => {
+      const { body } = await call('summarize_field', { devices: ['dev/lotus/+/sht/temperature'], from: String(DAY), to: String(DAY + 4 * H), above: 30 });
+      const [a] = body.fields;
+      expect(a).toMatchObject({ device: 'dev/lotus/a', readings: 4, mean: 27.75, max: { value: 36 } });
+      expect(a.above).toMatchObject({ threshold: 30, readings: 2, hours: 2 });
       expect(a.above.longest).toMatchObject({ hours: 2, start: '2026-09-24T01:00:00Z', end: '2026-09-24T03:00:00Z' });
-      expect(b.above).toBeUndefined(); // b has no configured max
     });
-    it('a threshold can be given instead', async () => {
-      const { body } = await call('summarize_field', { devices: ['dev/lotus/b/sht/temperature'], from: String(DAY), to: String(DAY + 2 * H), above: 25 });
-      expect(body.fields[0].above).toMatchObject({ threshold: 25, from: 'asked', readings: 2, hours: 2 });
+    it('a node\'s max is never taken as a threshold', async () => {
+      const { body } = await call('summarize_field', { devices: ['dev/lotus/a/sht/temperature'], from: String(DAY), to: String(DAY + 4 * H) });
+      expect(body.fields[0].above).toBeUndefined();
+      expect(body.fields[0].configured).toBeUndefined();
     });
   });
 
