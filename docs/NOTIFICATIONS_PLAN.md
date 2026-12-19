@@ -1,8 +1,14 @@
-# Notifications - plan
+ # Notifications - plan
 
-Status: phase 1 started - the logger's rules module (`frugal-iot-logger/rules.js`) is written and tested; nothing else is built yet. Spans three repos: the rule engine goes in **frugal-iot-logger**, storage,
-permissions and delivery in **frugal-iot-server**, and the editing UI in **frugal-iot-client** (the
-back of a card). WhatsApp and other channels come later, behind the same engine (Phase 3).
+Status: phase 1 built and tested in each repo: the logger's rules module (`frugal-iot-logger/rules.js`);
+the server side - tables, `/api/notifications`, VAPID, delivery, the log, and the service worker's
+`push`/`notificationclick`; and the client (`frugal-iot-client/notifications.js`) - rules on the data
+tree, the form on a device's back, the project's Notifications card, `?card=`, and the Network card's
+tap. Tried on Chrome on macOS: saving, the confirmation, rules firing as a room heats, and a click
+opening the card. macOS can block Chrome's notifications while Chrome reports them allowed - only
+Send test shows that. Not yet: a phone (Android Chrome, an installed PWA on iOS).
+
+Phase 2 (N-11 to N-15) built and tested in the server and client; not yet tried in a browser.
 
 Decisions are numbered N-n so code comments and later discussion can cite them.
 
@@ -158,6 +164,12 @@ Rules belong with the device they watch, so they start on the card's back.
 - A compound rule shows on the back of **each** card it mentions, so it is found from either device.
 - The card's front shows a small mark while one of its rules is true.
 
+As built in phase 1: hysteresis and "tell me when it clears" are on the device's form after all -
+hysteresis as the control's own `± [ ]`, inline, because a card's back folds nothing away but its
+Advanced (`CARDS_UX.md` 3.3) and a second fold failed that test. Cooldown stays at its default. The
+ADVANCED link waits for phase 2, when the Notifications section has compound rules to edit; for now
+that section lists the rules (each device a link to its card), this person's browsers, and Test.
+
 **A form with Save, not live widgets.** The simple rule has the shape of `controlhysteresis` - reading,
 greater/less, limit, hysteresis - and its text can follow that control's summary. But the control's
 widgets are `MqttTransmitter`s that publish each change as it is made, while a rule is validated and
@@ -210,7 +222,7 @@ Phase 1:
   stops receiving, without anyone remembering to delete their rules.
 - No new capability: READ, and ADMIN for managing other people's.
 
-Later: anyone with READ sees the project's rules and may subscribe or unsubscribe themselves.
+Phase 2 (N-12): anyone with READ sees the project's rules and may subscribe or unsubscribe themselves.
 
 Cross-project rules are allowed within one organization. Not across organizations.
 
@@ -247,7 +259,8 @@ An icon per rule, picked from a short list, may help as much as the label does -
 
 Clicking a notification opens the dashboard on that card. The client has no URL for that today;
 `frugaliot:cardopen` does it from inside the page, so it needs a query parameter
-(`/dashboard/?project=…&node=…`) that fires it. While there: tapping a device in the project's
+(`/dashboard/?organization=…&project=…&card=…`) that fires it - `card`, not `node`, because the
+wrapper already reads `node` as "show only this device". While there: tapping a device in the project's
 Network card should open that card too - the same event, from inside the page.
 
 ## N-9 Tables
@@ -286,16 +299,111 @@ Worth its own plan; nothing in this one should rule it out.
      re-check, `notification_log`, the confirmation on save, text from a rule with no label.
    - Service worker: `push` and `notificationclick`, `postMessage` to open pages; bump `CACHE_NAME`.
    - Client: rules on the data tree; the simple form and list on a device's back; enabling push; the
-     Notifications section (this user's rules and browsers, Test); the `?node=` link and the Network
+     Notifications section (this user's rules and browsers, Test); the `?card=` link and the Network
      card's tap.
 2. **Compound rules and sharing.** Cross-device conditions and arithmetic in the Notifications
    section, `for`, ADMIN's view with subscribers, the card front's mark, live state, icons.
 3. **Other channels.** Telegram, then WhatsApp; the user's phone number and consent; message templates
    per language.
 
+## Phase 2 in detail
+
+The logger already evaluates the whole grammar, including `for` and arithmetic, and the server already
+validates it; phase 2 is almost all editing and showing.
+
+### N-11 The editor, on the project's Notifications card
+
+One editor, which edits every rule - the device's form stays for the simple case. A rule in it is:
+
+```
+Notify me when  [all of ▾]                                   all of = and, any of = or
+  [Hot Office ▾][Temperature ▾]  [above ▾]  [ 28 ]  ± [ 1 ]        🗑
+  [any of ▾]                                                       🗑
+     [Tank ▾][Level ▾]           [below ▾]  [ 10 ]  ± [   ]        🗑
+     [Hot Office ▾][Battery ▾]   [below ▾]  [ 3.3 ]  ± [   ]       🗑
+     + condition
+  + condition
+For at least [ 5 ] min                          blank = at once (`for`)
+Label [ Too hot and tank low ]   Icon [🔥▾]
+[x] Also when it clears    Not again within [ 60 ] min (cooldown)    [x] On
+[Save] [Cancel]
+```
+
+- **A condition** is a reading compared with a value. The value is a number, or another reading
+  plus or minus a number (`inside > outside + 3`). That covers the grammar's useful cases; the device
+  and reading pickers are the project's devices and each one's `notifiableTopics`.
+- **A condition can instead be "no reading from [device] for [n] min"** (`stale`) - the device has
+  gone quiet - picked from the comparison's ▾.
+- **Nested all/any.** The ▾ that starts a condition - a device, or "no reading from" - also offers
+  "all of" and "any of", which turn that row into a group of its own, indented, with its own
+  "+ condition". So `(temp > 28) and (tank empty or battery flat)` is the sketch above. The
+  grammar's limit (8 deep, 50 nodes) is far beyond what fits on a phone. A rule the editor cannot
+  show - `not`, other arithmetic - is listed and can be deleted, but not edited; nothing in the UI
+  makes one.
+- **"On"** is `enabled`: a rule paused without losing it.
+- The device's form gets **Advanced**, which opens this editor with what the form holds, and a
+  compound rule's ✎ on a device's back opens it on that rule - `frugaliot:ruleedit {ruleId}`, the
+  same move as OTA's ⚡ to Flash (N-6). The device's form no longer needs to grow.
+
+### N-12 ADMIN adds and removes people
+
+On the Notifications card an ADMIN's rule shows "Sent to: Ann, Raj ✕" and a person picker. The
+picker lists the people with READ on every project the rule reads (N-7) - the server answers that,
+since only it knows the users. A rule with nobody on it stays, for an ADMIN to delete or reuse.
+
+**Anyone with READ sees the project's rules and may add or remove themselves** - "Send to me" /
+"Stop sending to me" on each rule - but nobody else. This is N-7's "later", brought into phase 2: the
+list on the Notifications card becomes every rule in the project for everyone, not only the ones
+they hear, and a rule on a device's back shows to all who can read that device.
+
+- `GET /api/notifications/:id/people` - candidates, ADMIN only.
+- `POST /api/notifications/:id/subscribers {user_id}`, `DELETE /api/notifications/:id/subscribers/:userId`
+  - ADMIN for anyone, anyone with READ on everything the rule reads for themselves.
+- Subscribers' names stay ADMIN-only; everyone else sees only whether they themselves are on it.
+- A person added is not sent the "Notification added" confirmation - it is not their rule, and it
+  would be the first they hear of it from an alarm they did not ask for. They see it on the card.
+
+### N-13 The mark on a card's front
+
+While any of a device's rules is true, its front and its summary show 🔔 among the status chips,
+with the rules' names as its title; tapping it turns the card to its back. From `nodeMt`
+(a getter, `activeNotifications`), like every chip.
+
+### N-14 Live state: a refresh button, not polling
+
+The page asks the server for its project's rules only when it has a reason: when the project
+opens, after this page saves or deletes one, when a push reaches this browser (the service worker
+tells the page - one request per notification, not per MQTT message), and when someone presses
+**⟳** beside the Notifications heading. No polling, so a page left open by many people costs
+nothing. The cost: a rule this browser is not sent can show a stale ● until ⟳ or a reload.
+
+Not chosen: publishing rule state on MQTT shows every rule's label to anyone who can read the
+project's topics; Server-Sent Events add a long-lived connection per page.
+
+### N-15 Icons
+
+A rule may have an icon from a fixed list - 🌡️ 💧 🌱 🔥 ❄️ ☀️ 🔋 📶 🚰 ⚠️ 🔔 - shown before its label
+on the cards and at the start of the notification's title. An emoji, not an image: a notification's
+`icon` must be an image URL and is the app's own on most phones, so the title is where it shows.
+The server checks it is in the list. `notification_rules.icon`, added by `lib/schema-columns.js`.
+
+As built: the device's form sends a rule it cannot show - another device's reading, an icon, a
+cooldown or "On" changed - to the editor too, so saving the form never drops what the editor set.
+"Send to me" asks this browser's permission, as saving does.
+
+On/off readings - a relay's "on", a control's "out" - are offered after the numbers, as "Is on" /
+"Is off" with no number or hysteresis. Stored as `> 0.5` / `< 0.5` (the logger keeps on/off as 1/0),
+so the rule grammar is unchanged; the server's text reads "Relay is off". Of the on/off topics a
+device is told rather than reports, only "on" is offered: the others are settings, like a control's
+"Greater Than".
+
+### N-16 Not in phase 2
+
+The rule's text in the recipient's language (the joining words are English - N-2's server text);
+other channels (phase 3).
+
 ## Open questions
 
 - Whether an installed Android PWA can be let through Do Not Disturb, and so whether an "alarm" channel
   is needed sooner (N-6b).
-- Live "true now" on an open page without a push (N-6a) - poll, or the server publishing rule state
-  to a topic only it may write.
+- Live "true now" on an open page without a push (N-6a) - a ⟳ button (N-14).

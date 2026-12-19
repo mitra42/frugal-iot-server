@@ -19,6 +19,7 @@ Sorted by the two questions that decide what to do with it: can it be rebuilt, a
 | `frugal-iot.db` | **No** | **Yes** - see below | State snapshot |
 | `config.d/secrets.yaml` | **No** - a new `user_secret` changes every derived broker password | **Yes** | State snapshot |
 | `data/` | **No** | No (today) | Data mirror |
+| `state/` (when each node was last seen) | No, but only a convenience - nodes refill it as they report | No | State snapshot, because it is tiny |
 | `config.d/organizations/` | From the repo | No (`mqtt_password` was retired by S8) | State snapshot, because it is tiny - and production has `litefarm` and `myfarm`, which the repo does not |
 | Broker: `aclfile`, `conf.d/*`, Pi bridge conf, systemd unit | Partly, by re-running the installer and `addbridge-*` - but production was assembled by hand | Pi bridge conf: yes | State snapshot |
 | Broker: password file | Shrinking as nodes move to dynsec; until then, no | **Yes** | State snapshot |

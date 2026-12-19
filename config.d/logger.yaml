@@ -20,6 +20,14 @@ verbose: false
 # writes each reading as it arrives, which is what versions before this one did.
 flushseconds: 300
 
+# When each node last announced itself is what the dashboard's Nodes list shows as Last Seen. It is
+# kept in memory, and saved to a small file per organization in statedir so a restart does not turn
+# every node into "Never seen". Saved at most this often, in seconds, and only if something changed;
+# a clean shutdown or restart saves it too. 0 keeps it in memory only. Absent means 3600.
+lastseenseconds: 3600
+# Not under datadir, which is served at /data. Absent means ./state
+statedir: ./state
+
 #TODO add info that server should use when launching logger
 #TODO add info that logger uses for its own configuraton
 #TODO see https://github.com/mitra42/frugal-iot-server/issues/7 and

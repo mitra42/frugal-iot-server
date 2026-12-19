@@ -300,3 +300,61 @@ CREATE TABLE IF NOT EXISTS `node_ota` (
   `updated_at` INTEGER,            -- when it was first seen running new firmware
   UNIQUE(`org`, `nodeid`)
 );
+
+-- Notifications - see docs/NOTIFICATIONS_PLAN.md and lib/notifications.js. A rule belongs to a
+-- project; its subscribers are who hear it. `definition` is JSON in the grammar of N-2, never code,
+-- and nothing is written here that frugal-iot-logger's validateRule has not accepted.
+CREATE TABLE IF NOT EXISTS `notification_rules` (
+  `id` INTEGER PRIMARY KEY AUTOINCREMENT,
+  `org` TEXT NOT NULL,
+  `project` TEXT NOT NULL,
+  `owner_id` INTEGER NOT NULL,
+  `definition` TEXT NOT NULL,
+  `label` TEXT NOT NULL DEFAULT '',          -- the author's words, never translated (N-8a)
+  `enabled` INTEGER NOT NULL DEFAULT 1,
+  `cooldown_s` INTEGER NOT NULL DEFAULT 3600,
+  `notify_cleared` INTEGER NOT NULL DEFAULT 0,
+  `icon` TEXT NOT NULL DEFAULT '',           -- one of ICONS in lib/notifications.js (N-15)
+  `created_at` INTEGER NOT NULL,
+  `updated_at` INTEGER NOT NULL
+);
+-- Which cards show a rule, and which projects its READ check covers
+CREATE TABLE IF NOT EXISTS `notification_rule_topics` (
+  `rule_id` INTEGER NOT NULL,
+  `topic_path` TEXT NOT NULL,
+  PRIMARY KEY (`rule_id`, `topic_path`)
+);
+CREATE INDEX IF NOT EXISTS `notification_rule_topics_topic` ON `notification_rule_topics` (`topic_path`);
+CREATE TABLE IF NOT EXISTS `notification_subscribers` (
+  `rule_id` INTEGER NOT NULL,
+  `user_id` INTEGER NOT NULL,
+  `channel` TEXT NOT NULL DEFAULT 'webpush',
+  PRIMARY KEY (`rule_id`, `user_id`, `channel`)
+);
+-- One row per browser that has turned notifications on. Deleted when the push service says it has
+-- gone (404/410). `language` is the page's, at the time, so a message is in what that screen reads.
+CREATE TABLE IF NOT EXISTS `push_subscriptions` (
+  `id` INTEGER PRIMARY KEY AUTOINCREMENT,
+  `user_id` INTEGER NOT NULL,
+  `endpoint` TEXT NOT NULL UNIQUE,
+  `p256dh` TEXT NOT NULL,
+  `auth` TEXT NOT NULL,
+  `language` TEXT NOT NULL DEFAULT 'en',
+  `user_agent` TEXT NOT NULL DEFAULT '',
+  `created_at` INTEGER NOT NULL,
+  `last_ok` INTEGER,
+  `last_error` TEXT
+);
+-- What each rule did. Also each rule's state across a restart (N-5): `active` is the rule's state
+-- after the event, and the latest row is read back at startup.
+CREATE TABLE IF NOT EXISTS `notification_log` (
+  `id` INTEGER PRIMARY KEY AUTOINCREMENT,
+  `rule_id` INTEGER NOT NULL,
+  `event` TEXT NOT NULL,                     -- added, fired, cleared, suppressed
+  `active` INTEGER NOT NULL,
+  `readings` TEXT NOT NULL DEFAULT '{}',     -- JSON, topic -> value at the time
+  `at` INTEGER NOT NULL,
+  `sent` INTEGER NOT NULL DEFAULT 0,
+  `failed` INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS `notification_log_rule` ON `notification_log` (`rule_id`, `at`);

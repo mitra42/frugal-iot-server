@@ -130,6 +130,17 @@ frugal-iot-server/
   node's bucketed `gps/latitude`/`gps/longitude` - min and max are its box, mean its pin. A node
   with no fix publishes NaN, which `readRows` drops, so no-fix readings never reach a bucket.
 
+#### Notifications (docs/NOTIFICATIONS_PLAN.md)
+- `/api/notifications` - rules (`GET ?org&project`, `POST`, `PUT /:id`, `DELETE /:id`), who they go to
+  (`GET /:id/people`, `POST /:id/subscribers`, `DELETE /:id/subscribers/:userId|me`), and the browsers that
+  receive them (`GET /vapid`, `GET`/`POST /push`, `POST /push/remove` by endpoint or id, `POST /push/test`), in `lib/notifications.js`.
+  Mounted before the platform API's `/api` router. frugal-iot-logger's `Rules` (`mqttLogger.rules`) decides
+  when a rule fires; this stores rules, checks READ again at each delivery, logs, and sends by Web Push
+  (`web-push`, key `vapid_private_key` in `config.d/secrets.yaml` - losing it ends every browser's
+  subscription). A rule is JSON checked by the logger's `validateRule`, never code.
+- `public/service-worker.js` shows a push and tells open pages (`frugaliot:notification`); a click opens
+  `/dashboard/?org&project&node`, which the client does not yet act on.
+
 #### API Endpoints (Device-Platform to Farm-Platform)
 - `GET /data?device={id}&from={ts}&to={ts}[&bucket=1h&agg=mean,min,max,count&tz=…]` - Request historical data, raw or bucketed; several devices and `+` allowed (`lib/data-query.js`, shared with MCP)
 - `GET /locations?node={org/project/node,…}[&from&to&bucket&tz]` - not in API.md: where nodes are, for `map.html` (`lib/locations.js`)

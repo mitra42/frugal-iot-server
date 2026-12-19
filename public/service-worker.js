@@ -6,7 +6,7 @@
 // it, an installed browser keeps serving the files it already cached - and since the list now covers
 // the dashboard's own code, that means old JS behind freshly fetched HTML. Any edit to the list
 // needs this bumped, or it does not reach anyone who already has the old one.
-const CACHE_NAME = 'frugal-iot-cache-2.1.3';
+const CACHE_NAME = 'frugal-iot-cache-2.1.3-3';
 /*
  * Everything the app needs, so that a phone on a poor or expensive link fetches it once.
  *
@@ -52,6 +52,7 @@ const urlsToCache = [
     '/dashboard/admin.js',
     '/dashboard/flash.js',
     '/dashboard/cards.js',
+    '/dashboard/notifications.js',
     // Logging in - the page a visitor lands on when the session has gone
     '/dashboard/login.html',
     '/dashboard/login.js',
@@ -110,4 +111,41 @@ self.addEventListener('fetch', event => {
                 return fetched;
             }))
     );
+});
+
+// A notification from lib/notifications.js: { title, body, url, tag, rule, event }. Open pages are
+// told too, so a card can show a rule's state without polling (NOTIFICATIONS_PLAN.md N-6a).
+self.addEventListener('push', event => {
+    let data = {};
+    try { data = event.data ? event.data.json() : {}; } catch (e) { data = { title: event.data.text() }; }
+    event.waitUntil((async () => {
+        const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        pages.forEach(page => page.postMessage({ type: 'frugaliot:notification', ...data }));
+        // Shown even when a page is open: iOS revokes push for a worker that receives one and shows nothing
+        await self.registration.showNotification(data.title || 'Frugal IoT', {
+            body: data.readings ? `${data.body || ''}\n${data.readings}` : (data.body || ''),
+            // Same tag replaces the last one from that rule, so a flapping rule is one line, not a list
+            tag: data.tag,
+            renotify: !!data.tag,
+            icon: '/images/icon-192x192.png',
+            data: { url: data.url || '/dashboard/' },
+        });
+    })());
+});
+
+// Open the card it is about - in an open dashboard if there is one, else a new window
+self.addEventListener('notificationclick', event => {
+    event.notification.close();
+    const url = new URL((event.notification.data && event.notification.data.url) || '/dashboard/', self.location.origin).href;
+    event.waitUntil((async () => {
+        const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        const page = pages.find(p => new URL(p.url).pathname.startsWith('/dashboard'));
+        // Told rather than navigated: navigate() fails on a page loaded before this worker took
+        // control, which is any page that turned notifications on - and the page can open a card in place
+        if (page) {
+            page.postMessage({ type: 'frugaliot:open', url });
+            return page.focus();
+        }
+        return self.clients.openWindow(url);
+    })());
 });

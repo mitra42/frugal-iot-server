@@ -111,11 +111,15 @@ import { createGrafanaRouters } from './lib/grafana.js';
 import { createForwardersRouter, enabledConfigs } from './lib/forwarders.js';
 import { createAccessRouter } from './lib/opensearch-access.js';
 import { buildConfigFor, hasPermissions } from './lib/config-for-user.js';
-import { ensureSecrets, addEnrolmentSecret, removeEnrolmentSecret } from './lib/secrets.js';
-import { syncUser, syncUserById, syncLoggers, syncNode, dropNode, syncBridge, syncProject } from './lib/dynsec-server.js';
+import { ensureSecrets, addEnrolmentSecret, removeEnrolmentSecret, vapidPublicKey } from './lib/secrets.js';
+import { createNotifier, createNotificationsRouter } from './lib/notifications.js';
+import { syncUser, syncUserById, syncLoggers, syncNode, dropNode, syncBridge, syncProject, dropProject } from './lib/dynsec-server.js';
 import { enrol, ENROL, enrolmentSecretsFor, makeRateLimiter, forgetNode, formerProjects,
          makeAttemptLog, setGrant, clearGrant, readGrants } from './lib/enrol.js';
-import { deleteRetained, clearRetainedUnder } from './lib/retained.js';
+import { deleteRetained, clearRetainedUnder, clearRetainedUnderProject } from './lib/retained.js';
+import { deleteNode, deleteMessage } from './lib/delete-node.js';
+import { deleteProject, deleteProjectMessage } from './lib/delete-project.js';
+import { orgWideAdmin } from './lib/admin-guards.js';
 import { replicaFor, bridgeForToken, noteBridgePull, startReplica } from './lib/replica.js';
 import { addMissingColumns } from './lib/schema-columns.js';
 import { OTA, otaDecision, recordOta, readOta, forgetOta } from './lib/ota-status.js';
@@ -1181,7 +1185,7 @@ mqttLogger.readYamlConfig('.', (err, configobj) => {
           .filter((org) => !enrolmentSecretsFor(config, org).length)
           .map((org) => `enrolment_${org}`);
         const secretsResult = ensureSecrets(config.secrets, './config.d',
-          ['session_secret', 'user_secret', ...enrolNames]);
+          ['session_secret', 'user_secret', 'vapid_private_key', ...enrolNames]);
         config.secrets = secretsResult.secrets;   // so the rest of this run sees them
         if (secretsResult.generated.length) {
           if (secretsResult.written) {
@@ -1279,6 +1283,23 @@ mqttLogger.readYamlConfig('.', (err, configobj) => {
 
         // Enable JSON parsing for API POST endpoints
         app.use(express.json());
+
+        // Notifications - lib/notifications.js, docs/NOTIFICATIONS_PLAN.md. The logger's Rules decides
+        // when a rule fires; this stores, delivers and serves them. Mounted before the platform API's
+        // /api router so its paths are found first. VAPID's subject is how a push service reaches
+        // whoever runs this server, so it is the server's own address where one is configured.
+        const notifier = createNotifier({
+          db, rules: mqttLogger.rules, loggerClient,
+          languagesDir: path.join(config.server.htmldir, 'languages'),
+          vapid: {
+            privateKey: config.secrets.vapid_private_key,
+            publicKey: vapidPublicKey(config.secrets.vapid_private_key),
+            subject: (config.server && config.server.baseurl) || (config.email && config.email.baseurl)
+              || 'https://github.com/mitra42/frugal-iot',
+          },
+        });
+        notifier.start().catch((err) => console.error("Notifications did not start:", err.message));
+        app.use('/api/notifications', createNotificationsRouter(notifier, { loggedInOrFail }));
 
         // Mount API routes
         const apiRouter = createAPIRouter(db, config.server.datadir, loggerClient, pushManager, { publicBase });
@@ -1860,6 +1881,66 @@ mqttLogger.readYamlConfig('.', (err, configobj) => {
               });
             });
             });
+          },
+        );
+        // Delete a node's address for good - docs/DELETE_PLAN.md R-2. /node_reset is recovery, and keeps it.
+        app.post('/node_delete/:org',
+          loggedInOrFail,
+          can_ADMIN,  // Gets org from URL
+          express.json({ limit: '4kb' }),
+          async (req, res) => {
+            const fail = (status, message) => res.status(status).json({ error: message, message });
+            const { project, nodeid } = req.body || {};
+            // Each becomes one topic level, so nothing that could widen it
+            if (!/^[A-Za-z0-9_.-]{1,64}$/.test(project || '') || !/^[A-Za-z0-9_.-]{1,64}$/.test(nodeid || '')) {
+              return fail(400, 'project and nodeid are required');
+            }
+            // can_ADMIN passes an administrator of any one project of the organization
+            if (!hasPermissions(req.user, req.params.org, 'ADMIN', project)) {
+              return fail(403, `Not an administrator of ${project}`);
+            }
+            try {
+              const report = await deleteNode({ db, config, mqttLogger, notifier, attempts: enrolAttempts,
+                dropNode, clearRetainedUnder, localOpenSearch: () => config.opensearch },
+                { org: req.params.org, project, nodeid });
+              if (!report) { return fail(404, `Nothing known of ${project}/${nodeid}`); }
+              console.log("Node deleted by", req.user.username, "-", report.deleted);
+              res.status(200).json({ ...report, message: deleteMessage(report) });
+            } catch (err) {
+              console.error("Could not delete", `${req.params.org}/${project}/${nodeid}:`, err.message);
+              fail(500, err.message);
+            }
+          },
+        );
+        // Delete a project and every node in it - docs/DELETE_PLAN.md R-5
+        app.post('/project_delete/:org',
+          loggedInOrFail,
+          can_ADMIN,  // Gets org from URL
+          orgWideAdmin,
+          express.json({ limit: '4kb' }),
+          async (req, res) => {
+            const fail = (status, message) => res.status(status).json({ error: message, message });
+            const { project } = req.body || {};
+            if (!/^[a-z0-9]{1,32}$/.test(project || '')) { return fail(400, 'project is required'); }
+            const permissionsChanged = async (ids) => {
+              for (const id of ids) {
+                notePermissionsChanged(id);
+                await new Promise((resolve) => syncUserById(db, config, id, () => resolve()));
+              }
+            };
+            try {
+              const report = await deleteProject({ db, config, mqttLogger, notifier, attempts: enrolAttempts,
+                dropNode, clearRetainedUnder, clearRetainedUnderProject, dropProject, permissionsChanged,
+                localOpenSearch: () => config.opensearch },
+                { org: req.params.org, project });
+              if (!report) { return fail(404, `No project ${project}`); }
+              if (report.refused) { return fail(409, report.refused); }
+              console.log("Project", report.stopped ? "partly deleted" : "deleted", "by", req.user.username, "-", report.deleted);
+              res.status(report.stopped ? 502 : 200).json({ ...report, message: deleteProjectMessage(report) });
+            } catch (err) {
+              console.error("Could not delete", `${req.params.org}/${project}:`, err.message);
+              fail(500, err.message);
+            }
           },
         );
         app.get('/projects_list/:org',
