@@ -154,7 +154,7 @@ set -- $(mount_info "$DIR"); DMNT=${1:-/}; DFS=${2:-?}
 DFREE=$(free_mb "$DIR"); DFREE=${DFREE:-0}
 info "install directory ${DIR} is on ${DMNT} (${DFS}), ${DFREE} MB free"
 case "$DFS" in
-  vfat|exfat|msdos|ntfs|fuseblk) fail "${DIR} is on ${DFS}, which cannot hold the install. Put it on an ext4 drive: --dir /mnt/<drive>/frugal-iot" ;;
+  vfat|exfat|msdos|ntfs|fuseblk) fail "${DIR} is on ${DFS}, which cannot hold the install. Reformat it as ext4 on the router: docs/OPENWRT.md, 'A drive the router can see'" ;;
   *) if [ "$DFREE" -lt 400 ]; then
        # A drive that is already mounted is the usual answer: the --dir may simply name the wrong mount
        # point (/mnt/sda1 when the drive is at /mnt/sda). Suggest any real filesystem with room.
@@ -173,12 +173,10 @@ case "$DFS" in
          # Seen on a real router: the drive was plugged in and formatted ext4, and invisible, because
          # the image carried no USB storage driver.
          info "No USB, SD or NVMe drive is visible at all. If one is plugged in, this OpenWrt image has no"
-         info "driver for it. Install the driver, then mount it:"
-         info "    $( [ "$PM" = apk ] && echo 'apk add' || echo 'opkg install' ) kmod-usb-storage kmod-fs-ext4 block-mount"
-         info "    block detect > /etc/config/fstab; block mount"
-         info "and run this again with --dir /mnt/<drive>/frugal-iot (see 'block info' for the name)."
+         info "driver for it. docs/OPENWRT.md, 'A drive the router can see', installs one and mounts the drive."
        else
-         info "A drive is visible but has no room under ${DIR}. If it is not mounted: block detect > /etc/config/fstab; block mount"
+         info "A drive is visible but has no room under ${DIR} - probably not mounted, or not ext4."
+         info "docs/OPENWRT.md, 'A drive the router can see', says how (a plain 'block mount' is not enough)."
        fi
      else pass "room for the install (${DFREE} MB)"; fi ;;
 esac

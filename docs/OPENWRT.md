@@ -3,8 +3,7 @@
 **Status: worked once, on one router, after fixes.** The Raspberry Pi installation
 ([INSTALLATION.md](INSTALLATION.md)) is proven; this is the same thing re-done for OpenWrt. The first
 real run - an OpenWrt One, OpenWrt 25.12.5, see [Tested on](#tested-on) - needed five attempts and
-found ten problems, which are fixed or described below. Expect the next router to find more. This
-document says what a router needs, how to prepare it, gives two scripts, and says what to send back.
+found ten problems, which are fixed or described below. Expect the next router to find more. This document says what a router needs, gives two scripts - a preflight that checks the router and an installer - says how to fix what the preflight finds, and says what to send back.
 
 ## What you are installing
 
@@ -22,60 +21,19 @@ The router is simply where they run. It does not stop being a router.
 
 Run the preflight script (below) and it checks every line of this table for you.
 
-| | Needed | Why |
-| --- | --- | --- |
-| **CPU** | **aarch64 or x86_64.** 32-bit ARM might work. **MIPS will not** (Node.js has no MIPS build at all, so older and cheaper routers - the GL.iNet AR300M, for one - are out). | OpenWrt's `node` package is only built for some CPUs, and the database module (`sqlite3`) is a compiled binary that has to exist for that CPU and for OpenWrt's C library (musl). Both are most likely on 64-bit. |
-| **Memory** | **512 MB or more** | The server alone uses about 250 MB once running, on top of the router's own software. A router with 256 MB cannot do it (a Cudy with 233 MB usable was refused). |
-| **Storage** | **About 400 MB free** on ext4, f2fs or btrfs | The software is ~100 MB; npm needs room to work; readings accumulate. **Most routers' own flash is far too small**, so this means a USB stick or SSD, set up as extroot or just mounted, and `--dir` pointing at it. Not FAT, exFAT or NTFS: the install needs symlinks and Unix permissions. The image may also lack the USB storage driver - see [Preparing the router](#preparing-the-router). |
-| **Node.js** | **20.17 or later**, and npm | From OpenWrt's feed if it has one - **OpenWrt 25.12 has none for aarch64**, in which case it is unpacked by hand from a musl build ([how](#if-the-feed-has-no-node)). The preflight and the installer accept either. |
-| **mosquitto** | A build with **websockets** | The browser dashboard connects over websockets. If the router's mosquitto has none, the dashboard cannot work. |
-| | The **dynamic security plugin**, and `mosquitto_ctrl` | Every broker account - each node's, each user's, the logger's - is created through it. There is no shared organization password to fall back to, so the installer stops without it. |
-| **Network** | Internet access while installing | opkg and npm download from their own servers. |
-| **Free ports** | 1883 (nodes), 9012 (dashboard websocket), 8080 (dashboard) | Nothing on OpenWrt uses these by default; LuCI is on 80/443. |
+|                | Needed                                                                                                                                                                    | Why                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **CPU**        | **aarch64 or x86_64.** 32-bit ARM might work. **MIPS will not** (Node.js has no MIPS build at all, so older and cheaper routers - the GL.iNet AR300M, for one - are out). | OpenWrt's `node` package is only built for some CPUs, and the database module (`sqlite3`) is a compiled binary that has to exist for that CPU and for OpenWrt's C library (musl). Both are most likely on 64-bit.                                                                                                                                                                                 |
+| **Memory**     | **512 MB or more**                                                                                                                                                        | The server alone uses about 250 MB once running, on top of the router's own software. A router with 256 MB cannot do it (a Cudy with 233 MB usable was refused).                                                                                                                                                                                                                                  |
+| **Storage**    | **About 400 MB free** on ext4, f2fs or btrfs                                                                                                                              | The software is ~100 MB; npm needs room to work; readings accumulate. **Most routers' own flash is far too small**, so this means a USB stick or SSD, set up as extroot or just mounted, and `--dir` pointing at it. Not FAT, exFAT or NTFS: the install needs symlinks and Unix permissions. The image may also lack the USB storage driver - see [A drive the router can see](#a-drive-the-router-can-see). |
+| **Node.js**    | **20.17 or later**, and npm                                                                                                                                               | From OpenWrt's feed if it has one - **OpenWrt 25.12 has none for aarch64**, in which case it is unpacked by hand from a musl build ([how](#if-the-feed-has-no-node)). The preflight and the installer accept either.                                                                                                                                                                              |
+| **mosquitto**  | A build with **websockets**                                                                                                                                               | The browser dashboard connects over websockets. If the router's mosquitto has none, the dashboard cannot work.                                                                                                                                                                                                                                                                                    |
+|                | The **dynamic security plugin**, and `mosquitto_ctrl`                                                                                                                     | Every broker account - each node's, each user's, the logger's - is created through it. There is no shared organization password to fall back to, so the installer stops without it.                                                                                                                                                                                                               |
+| **Network**    | Internet access while installing                                                                                                                                          | opkg and npm download from their own servers.                                                                                                                                                                                                                                                                                                                                                     |
+| **Free ports** | 1883 (nodes), 9012 (dashboard websocket), 8080 (dashboard)                                                                                                                | Nothing on OpenWrt uses these by default; LuCI is on 80/443.                                                                                                                                                                                                                                                                                                                                      |
 
 Better to have, not required: a fixed LAN address (a router has one already), and a drive that
 tolerates constant small writes - the server logs readings all day, which is hard on a cheap USB stick.
-
-## Preparing the router
-
-Two things a router often lacks, both found on the first real run. Commands are shown for `apk`
-(OpenWrt 25.12 and later); on older releases use `opkg install` instead of `apk add`.
-
-### A drive the router can see
-
-The preflight tells you when none is visible. A USB drive formatted ext4 was invisible on the test
-router because the image carried no USB storage driver:
-
-```sh
-apk add kmod-usb-storage kmod-fs-ext4 block-mount
-block info                          # is the drive listed now? what is it called?
-block detect > /etc/config/fstab    # NOTE: replaces your mount configuration - if you already have
-block mount                         #   mounts there, add the new one by hand (LuCI: System > Mount Points)
-df -h /mnt/sda1
-```
-
-Check that the drive is mounted again after a reboot (`uci show fstab`, or LuCI's Mount Points), or
-the server will not find its files and will not start.
-
-### If the feed has no node
-
-The preflight's feed check says `no node package in this feed` when this applies. Node.js publishes
-musl builds, which is what OpenWrt uses, at <https://unofficial-builds.nodejs.org/download/release/>.
-Pick a version of 20.17 or later (24.9.0 worked) and the file for your CPU: `linux-arm64-musl` for
-aarch64, `linux-x64-musl` for x86_64. **Take the `.tar.gz`, not the `.tar.xz`** - BusyBox `tar` cannot
-unpack xz. Put it on the drive, not the router's flash:
-
-```sh
-cd /mnt/sda1
-wget https://unofficial-builds.nodejs.org/download/release/v24.9.0/node-v24.9.0-linux-arm64-musl.tar.gz
-tar xzf node-v24.9.0-linux-arm64-musl.tar.gz
-for t in node npm npx; do ln -sf /mnt/sda1/node-v24.9.0-linux-arm64-musl/bin/$t /usr/bin/$t; done
-apk add libstdcpp6 libatomic1       # the musl build needs both
-node -v; npm -v
-```
-
-If `node -v` says a library is missing, that is the `apk add` line. The preflight and installer then
-see node on the router and do not look for a package.
 
 ## Doing it
 
@@ -93,11 +51,15 @@ and copy them across with `scp`.
 
 ### 1. Preflight - on each candidate router
 
+Run this first, before changing anything: it says what the router lacks, and step 2 says what to do
+about each thing it finds.
+
 ```sh
 sh openwrt-preflight.sh --dir /mnt/sda1/frugal-iot --install 2>&1 | tee preflight.txt
 ```
 
 * `--dir` is where you intend to put the server: a path on the drive. The default is `/opt/frugal-iot`.
+  If the drive is not set up yet, give the path it will have - the preflight then says what is missing.
 * Without `--install` it only reads things, and refreshes the package list. **With `--install` it
   installs node, mosquitto and the other packages**, after asking, so that it can try mosquitto and
   sqlite3 for real rather than guess. That is the same set the installer would put there anyway, but it
@@ -110,7 +72,74 @@ sh openwrt-preflight.sh --dir /mnt/sda1/frugal-iot --install 2>&1 | tee prefligh
 Which router to choose is then mostly: one with no `FAIL`, a USB port with a decent drive in it, and
 512 MB or more.
 
-### 2. Install - on the one you pick
+### 2. Fixing what the preflight finds
+
+Two `FAIL`s have a fix here, both found on real routers: no usable drive, and no node in the package
+feed. Anything else, send `preflight.txt`. After a fix, run the preflight again.
+
+Commands are shown for `apk` (OpenWrt 25.12 and later); on older releases - and on GL.iNet's own
+firmware, which is an older OpenWrt - use `opkg update` once, then `opkg install` instead of `apk add`.
+
+#### A drive the router can see
+
+When the preflight's Storage section says `only ... MB free`, `No USB, SD or NVMe drive is visible`,
+or that the directory `is on vfat` / `exfat` / `ntfs`. A USB drive formatted ext4 was invisible on the
+test router because the image carried no USB storage driver:
+
+```sh
+apk add kmod-usb-storage kmod-fs-ext4 block-mount e2fsprogs
+block info                          # is the drive listed now? what is it called? what TYPE?
+```
+
+**If `block info` shows it as `vfat`, `exfat` or `ntfs`**, reformat it as ext4 here, on the router -
+a Mac or Windows machine cannot make ext4 (macOS Disk Utility offers only exFAT, FAT and Mac
+formats). This **erases the drive**, so first check from its size in `block info` that `/dev/sda1`
+really is it. GL.iNet's firmware may have mounted it by itself, hence the `umount`:
+
+```sh
+umount /dev/sda1                    # "not mounted" is fine
+mkfs.ext4 -L frugal /dev/sda1
+```
+
+Then tell the router to mount it at boot:
+
+`block detect` writes every mount **disabled** (`enabled='0'`), so `block mount` straight after it
+mounts nothing and `df` says `can't find mount point`. The `uci set` line enables the one for
+`/mnt/sda1`, whichever entry it is:
+
+```sh
+block detect > /etc/config/fstab    # NOTE: replaces your mount configuration - if you already have
+                                    #   mounts there, add the new one by hand (LuCI: System > Mount Points)
+uci set "$(uci show fstab | sed -n "s/\.target='\/mnt\/sda1'\$//p").enabled=1"
+uci commit fstab
+block mount
+df -h /mnt/sda1                     # should show the drive's size
+```
+
+Check that the drive is mounted again after a reboot (`df -h /mnt/sda1`, or LuCI's Mount Points), or
+the server will not find its files and will not start.
+
+#### If the feed has no node
+
+When the preflight's feed check says `no node package in this feed`. Node.js publishes
+musl builds, which is what OpenWrt uses, at <https://unofficial-builds.nodejs.org/download/release/>.
+Pick a version of 20.17 or later (24.9.0 worked) and the file for your CPU: `linux-arm64-musl` for
+aarch64, `linux-x64-musl` for x86_64. **Take the `.tar.gz`, not the `.tar.xz`** - BusyBox `tar` cannot
+unpack xz. Put it on the drive, not the router's flash:
+
+```sh
+cd /mnt/sda1
+wget https://unofficial-builds.nodejs.org/download/release/v24.9.0/node-v24.9.0-linux-arm64-musl.tar.gz
+tar xzf node-v24.9.0-linux-arm64-musl.tar.gz
+for t in node npm npx; do ln -sf /mnt/sda1/node-v24.9.0-linux-arm64-musl/bin/$t /usr/bin/$t; done
+apk add libstdcpp6 libatomic1       # the musl build needs both
+node -v; npm -v
+```
+
+If `node -v` says a library is missing, that is the `apk add` line. The preflight and installer then
+see node on the router and do not look for a package.
+
+### 3. Install - on the one you pick
 
 ```sh
 sh install-openwrt.sh --org myfarm --name "My Farm" --email you@example.com \
@@ -130,7 +159,7 @@ sh install-openwrt.sh --org myfarm --name "My Farm" --email you@example.com \
 
 When it finishes it prints the dashboard address and the settings the sensor boards need.
 
-### 3. If something goes wrong
+### 4. If something goes wrong
 
 Send back:
 
