@@ -216,14 +216,19 @@ echo "Creating the broker's roles and groups for ${ORG_ID} ..."
 node "${0:A:h}/rebuild-dynsec.js" || REBUILT=0
 
 echo
-echo "Organization '${ORG_ID}' added. The server reads organizations only at startup, so now run:"
-echo "  sudo systemctl restart frugaliot      (on OpenWrt: /etc/init.d/frugaliot restart)"
+echo "Organization '${ORG_ID}' added."
+# Run by an installer, the server has not been started yet - it does that itself, a few steps on
+if [[ -z "${FRUGAL_IOT_INSTALLER:-}" ]]; then
+  echo "The server reads organizations only at startup, so now run:"
+  if [[ -f /etc/openwrt_release ]]; then echo "  /etc/init.d/frugaliot restart"
+  else echo "  sudo systemctl restart frugaliot"; fi
+fi
 if (( ! REBUILT )); then
   echo "But first make the broker match the database - that failed above, and until it is done nothing"
   echo "in ${ORG_ID} is recorded. Once the broker is reachable:"
   echo "  npx --no frugal-iot-rebuild-dynsec"
 fi
-if [[ $# -eq 2 ]]; then
+if [[ $# -eq 2 && -z "${FRUGAL_IOT_INSTALLER:-}" ]]; then
   echo "Only the superuser can administer it so far. Once its administrator has registered, log in as"
   echo "superuser and give them ADMIN, READ, WRITE and OTAUPDATE on ${ORG_ID} in the dashboard's People card."
 fi

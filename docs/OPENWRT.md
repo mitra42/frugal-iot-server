@@ -21,16 +21,16 @@ The router is simply where they run. It does not stop being a router.
 
 Run the preflight script (below) and it checks every line of this table for you.
 
-|                | Needed                                                                                                                                                                    | Why                                                                                                                                                                                                                                                                                                                                                                                               |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **CPU**        | **aarch64 or x86_64.** 32-bit ARM might work. **MIPS will not** (Node.js has no MIPS build at all, so older and cheaper routers - the GL.iNet AR300M, for one - are out). | OpenWrt's `node` package is only built for some CPUs, and the database module (`sqlite3`) is a compiled binary that has to exist for that CPU and for OpenWrt's C library (musl). Both are most likely on 64-bit.                                                                                                                                                                                 |
-| **Memory**     | **512 MB or more**                                                                                                                                                        | The server alone uses about 250 MB once running, on top of the router's own software. A router with 256 MB cannot do it (a Cudy with 233 MB usable was refused).                                                                                                                                                                                                                                  |
+|                | Needed                                                                                                                                                                    | Why                                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **CPU**        | **aarch64 or x86_64.** 32-bit ARM might work. **MIPS will not** (Node.js has no MIPS build at all, so older and cheaper routers - the GL.iNet AR300M, for one - are out). | OpenWrt's `node` package is only built for some CPUs, and the database module (`sqlite3`) is a compiled binary that has to exist for that CPU and for OpenWrt's C library (musl). Both are most likely on 64-bit.                                                                                                                                                                                             |
+| **Memory**     | **512 MB or more**                                                                                                                                                        | The server alone uses about 250 MB once running, on top of the router's own software. A router with 256 MB cannot do it (a Cudy with 233 MB usable was refused).                                                                                                                                                                                                                                              |
 | **Storage**    | **About 400 MB free** on ext4, f2fs or btrfs                                                                                                                              | The software is ~100 MB; npm needs room to work; readings accumulate. **Most routers' own flash is far too small**, so this means a USB stick or SSD, set up as extroot or just mounted, and `--dir` pointing at it. Not FAT, exFAT or NTFS: the install needs symlinks and Unix permissions. The image may also lack the USB storage driver - see [A drive the router can see](#a-drive-the-router-can-see). |
-| **Node.js**    | **20.17 or later**, and npm                                                                                                                                               | From OpenWrt's feed if it has one - **OpenWrt 25.12 has none for aarch64**, in which case it is unpacked by hand from a musl build ([how](#if-the-feed-has-no-node)). The preflight and the installer accept either.                                                                                                                                                                              |
-| **mosquitto**  | A build with **websockets**                                                                                                                                               | The browser dashboard connects over websockets. If the router's mosquitto has none, the dashboard cannot work.                                                                                                                                                                                                                                                                                    |
-|                | The **dynamic security plugin**, and `mosquitto_ctrl`                                                                                                                     | Every broker account - each node's, each user's, the logger's - is created through it. There is no shared organization password to fall back to, so the installer stops without it.                                                                                                                                                                                                               |
-| **Network**    | Internet access while installing                                                                                                                                          | opkg and npm download from their own servers.                                                                                                                                                                                                                                                                                                                                                     |
-| **Free ports** | 1883 (nodes), 9012 (dashboard websocket), 8080 (dashboard)                                                                                                                | Nothing on OpenWrt uses these by default; LuCI is on 80/443.                                                                                                                                                                                                                                                                                                                                      |
+| **Node.js**    | **20.17 or later**, and npm                                                                                                                                               | From OpenWrt's feed if it has one - **OpenWrt 25.12 has none for aarch64**, and GL.iNet's firmware (21.02) has only node 14; either way it is unpacked by hand from a musl build ([how](#if-the-feed-has-no-node-or-too-old-a-one)). The preflight and the installer accept either.                                                                                                                           |
+| **mosquitto**  | A build with **websockets**                                                                                                                                               | The browser dashboard connects over websockets. If the router's mosquitto has none, the dashboard cannot work.                                                                                                                                                                                                                                                                                                |
+|                | The **dynamic security plugin**, and `mosquitto_ctrl`                                                                                                                     | Every broker account - each node's, each user's, the logger's - is created through it. There is no shared organization password to fall back to, so the installer stops without it.                                                                                                                                                                                                                           |
+| **Network**    | Internet access while installing                                                                                                                                          | opkg and npm download from their own servers.                                                                                                                                                                                                                                                                                                                                                                 |
+| **Free ports** | 1883 (nodes), 9012 (dashboard websocket), 8080 (dashboard)                                                                                                                | Nothing on OpenWrt uses these by default; LuCI is on 80/443.                                                                                                                                                                                                                                                                                                                                                  |
 
 Better to have, not required: a fixed LAN address (a router has one already), and a drive that
 tolerates constant small writes - the server logs readings all day, which is hard on a cheap USB stick.
@@ -74,11 +74,9 @@ Which router to choose is then mostly: one with no `FAIL`, a USB port with a dec
 
 ### 2. Fixing what the preflight finds
 
-Two `FAIL`s have a fix here, both found on real routers: no usable drive, and no node in the package
-feed. Anything else, send `preflight.txt`. After a fix, run the preflight again.
+Two `FAIL`s have a fix here, both found on real routers: no usable drive, and no node (or too old a one) in the package feed. Anything else, send `preflight.txt`. Each fix ends by running the preflight again.
 
-Commands are shown for `apk` (OpenWrt 25.12 and later); on older releases - and on GL.iNet's own
-firmware, which is an older OpenWrt - use `opkg update` once, then `opkg install` instead of `apk add`.
+Commands are shown for `apk` (OpenWrt 25.12 and later); on older releases - and on GL.iNet's own firmware, which is an older OpenWrt - use `opkg update` once, then `opkg install` instead of `apk add`.
 
 #### A drive the router can see
 
@@ -119,18 +117,31 @@ df -h /mnt/sda1                     # should show the drive's size
 Check that the drive is mounted again after a reboot (`df -h /mnt/sda1`, or LuCI's Mount Points), or
 the server will not find its files and will not start.
 
-#### If the feed has no node
+Then run the preflight again - it is still where you downloaded it, so there is no need to fetch it:
 
-When the preflight's feed check says `no node package in this feed`. Node.js publishes
+```sh
+cd ~
+sh openwrt-preflight.sh --dir /mnt/sda1/frugal-iot --install 2>&1 | tee preflight.txt
+```
+
+#### If the feed has no node, or too old a one
+
+When the preflight's feed check says `no node package in this feed`, or `node v14... is older than the
+20.17 the server needs` (GL.iNet's firmware). An sqlite3 `FAIL` in the same run is usually the same
+problem - test it again once node is fixed. Node.js publishes
 musl builds, which is what OpenWrt uses, at <https://unofficial-builds.nodejs.org/download/release/>.
 Pick a version of 20.17 or later (24.9.0 worked) and the file for your CPU: `linux-arm64-musl` for
 aarch64, `linux-x64-musl` for x86_64. **Take the `.tar.gz`, not the `.tar.xz`** - BusyBox `tar` cannot
 unpack xz. Put it on the drive, not the router's flash:
 
+If an older run of the preflight installed the feed's too-old node, remove it first, or it stays in
+the way: `opkg remove node-npm node` (`apk del ...` on 25.12).
+
 ```sh
 cd /mnt/sda1
 wget https://unofficial-builds.nodejs.org/download/release/v24.9.0/node-v24.9.0-linux-arm64-musl.tar.gz
 tar xzf node-v24.9.0-linux-arm64-musl.tar.gz
+rm node-v24.9.0-linux-arm64-musl.tar.gz      # the unpacked directory is what is used - keep that
 for t in node npm npx; do ln -sf /mnt/sda1/node-v24.9.0-linux-arm64-musl/bin/$t /usr/bin/$t; done
 apk add libstdcpp6 libatomic1       # the musl build needs both
 node -v; npm -v
@@ -139,7 +150,21 @@ node -v; npm -v
 If `node -v` says a library is missing, that is the `apk add` line. The preflight and installer then
 see node on the router and do not look for a package.
 
+The musl build is made on a newer musl than OpenWrt 21.02's. If `node -v` fails with
+`symbol not found` rather than a missing library, that is why, and the way on is a newer OpenWrt - on a GL.iNet router, OpenWrt's own release for it in place of GL.iNet's firmware.
+
+Then run the preflight again - it is still where you downloaded it, so there is no need to fetch it:
+
+```sh
+cd ~
+sh openwrt-preflight.sh --dir /mnt/sda1/frugal-iot --install 2>&1 | tee preflight.txt
+```
+
 ### 3. Install - on the one you pick
+
+**If this router will relay to a production server** (a bridge), do not use this command: go to
+[Bridging to a production server](#bridging-to-a-production-server), which has one thing to do on
+production first and its own install command.
 
 ```sh
 sh install-openwrt.sh --org myfarm --name "My Farm" --email you@example.com \
@@ -213,8 +238,10 @@ The installer is the Pi one, redone, so these are the places it can be wrong:
   privatedir: ./node_modules/frugal-iot-server/private
   ```
   Without `publicdir` the home page, `/about.html` and the PWA's `service-worker.js` are missing too.
-* **`npx --no frugal-iot-diagnostic`** was written for systemd and will report some things that do
-  not apply here. Treat it as a hint, not a verdict.
+* **`cd /mnt/sda1/frugal-iot && npx --no frugal-iot-diagnostic`** checks the broker, the server and
+  their configuration, and names what is wrong. If something misbehaves, send its whole output. It
+  knows it is on a router, but has had less use here than on a Pi - anything it reports that plainly
+  does not apply is worth sending too.
 * **Removing it:**
   ```sh
   service frugaliot stop; /etc/init.d/frugaliot disable; rm /etc/init.d/frugaliot
@@ -223,6 +250,70 @@ The installer is the Pi one, redone, so these are the places it can be wrong:
   cp /etc/mosquitto/mosquitto.conf.pre-frugal /etc/mosquitto/mosquitto.conf   # if it exists
   /etc/init.d/mosquitto restart
   ```
+
+## Bridging to a production server
+
+Optional. A bridge relays the router's readings to a production server as well, so the nodes appear
+on its dashboard too, while the router carries on by itself whenever the link is down. It is the same
+as bridging a Pi - docs/INSTALLATION.md step 11 explains what you get and why.
+
+**Decide before installing**, because the installer does it in one go with `--bridge` (below), and
+that is better than adding a bridge afterwards: the organization's logins then come only from
+production. Installed without `--bridge`, the router has a login of its own named after the
+organization, and production's login of that name, if there is one, can never be used on the router.
+
+**Same organization id on both.** It is the first part of every topic, so `--org` must be the
+production organization's id (`dev`, `myfarm`...). Production must have that organization already.
+
+#### Before installing: add the bridge on production
+
+On production's dashboard, as an ADMIN of the organization: the organization's gear icon →
+**Bridges** → "Add a bridge", with a short name for this router - `shed`, `northfield`. It only tells
+one bridge from another, and the broker account becomes `bridge-<short name>`. It shows a **broker
+password** and a **replica token**, once each: copy both. (Production must already accept bridges -
+a TLS listener on 8883; INSTALLATION.md 11a, done once per production server.)
+
+#### Installing as a bridge
+
+In place of step 3's command:
+
+```sh
+cd ~
+sh install-openwrt.sh --org <org-id> --dir /mnt/sda1/frugal-iot \
+     --bridge <production host> bridge-<short name>
+```
+
+e.g. `--org dev --dir /mnt/sda1/frugal-iot --bridge frugaliot.naturalinnovation.org bridge-shed`.
+It asks for the broker password and the replica token at the start, then needs nobody until it
+finishes. `--name`, `--email` and `--phone` are not needed, and no login is made for the
+organization: production's people arrive when the server starts, with what they may do there, and
+the summary says how many. The superuser is the only login of the router's own.
+
+#### What is not shared
+
+* **Projects.** Create on the router's dashboard each project that has nodes at this site, with the
+  same name as on production - for a site that is all one project, just that one. A node enrols with
+  the router, which refuses a project it does not know. Production's other projects need nothing
+  here: their readings never come to the router.
+* **What people may do is production's.** Every fifteen minutes the router replaces its copy of the
+  organization's permissions - including what is public - with production's, so a change made on
+  production reaches the router by itself, and one made on the router's dashboard to those people is
+  undone at the next pull. The superuser, and anyone given a login on the router itself, are the
+  router's own and are left alone.
+
+#### Bridging a router installed without `--bridge`
+
+```sh
+cd /mnt/sda1/frugal-iot
+npx --no frugal-iot-addbridge-pi <org-id> <production host> bridge-<short name>
+service frugaliot restart
+```
+
+It asks for the password, then the token, restarts the broker (nodes reconnect by themselves) and
+says whether the bridge connected; the restart starts the pulling of logins. The installer's login
+named after the organization stays, with the drawback above.
+
+To undo a bridge: `rm /etc/mosquitto/conf.d/frugal-iot-bridge.conf && /etc/init.d/mosquitto restart`.
 
 ## Upgrading
 

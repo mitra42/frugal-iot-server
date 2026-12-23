@@ -200,7 +200,7 @@ if [ -n "$PM" ]; then
         node|node-npm)
           if [ "$HAVE_NODE" = 1 ]; then info "${p}: not in this feed, but node and npm are already on this router"
           elif [ "$p" = node ]; then
-            fail "no node package in this feed, and no node on this router. Node 20.17 or later has to be installed by hand - docs/OPENWRT.md, 'If the feed has no node'"
+            fail "no node package in this feed, and no node on this router. Node 20.17 or later has to be installed by hand - docs/OPENWRT.md, 'If the feed has no node, or too old a one'"
           fi ;;
         zsh) fail "package '${p}' is not in this feed" ;;
         *) warn "package '${p}' is not in this feed" ;;
@@ -217,7 +217,12 @@ if [ -n "$PM" ]; then
   fi
   if [ -n "$NV" ]; then
     if node_version_ok "$NV"; then pass "node ${NV}, ${NSRC} (the server needs 20.17 or later)"
-    else fail "node ${NV} is older than the 20.17 the server needs"; fi
+    else
+      fail "node ${NV} (${NSRC}) is older than the 20.17 the server needs. Install a newer one by hand - docs/OPENWRT.md, 'If the feed has no node, or too old a one'"
+      # Seen on GL.iNet's firmware (OpenWrt 21.02): the feed has node 14. Installing it would only
+      # fill the flash and stand in the way of the one installed by hand.
+      [ "$NSRC" = "in the feed" ] && FEED_NODE_OLD=1
+    fi
   fi
   if command -v node >/dev/null 2>&1 && ! command -v npm >/dev/null 2>&1; then warn "node is here but npm is not on the PATH"; fi
   MQ=""
@@ -239,7 +244,7 @@ if [ "$INSTALL" = 1 ] && [ -n "$PM" ]; then
   case "$MQ_ALL" in *-nossl) MQC=mosquitto-client-nossl ;; *) MQC=mosquitto-client-ssl ;; esac
   WANT=""
   for p in $PKGS; do
-    case "$p" in node|node-npm) [ "$HAVE_NODE" = 1 ] && continue ;; esac
+    case "$p" in node|node-npm) [ "$HAVE_NODE" = 1 ] || [ "${FEED_NODE_OLD:-0}" = 1 ] && continue ;; esac
     WANT="$WANT $p"
   done
   WANT="${WANT# } $MQ_ALL $MQC"
@@ -247,8 +252,10 @@ if [ "$INSTALL" = 1 ] && [ -n "$PM" ]; then
   for p in $WANT; do pkg_installed "$p" || MISSING="$MISSING $p"; done
   WANT="${MISSING# }"
   if [ -z "$WANT" ]; then info "everything needed is already installed"
-  else info "will install: ${WANT}"; fi
-  info "free space on the router's own flash: $(free_mb /) MB. Node alone is tens of MB."
+  else
+    info "will install: ${WANT}"
+    info "free space on the router's own flash: $(free_mb /) MB. Node alone is tens of MB."
+  fi
   go=1
   if [ -z "$WANT" ]; then go=0
   elif [ "$ASSUME_YES" != 1 ]; then
@@ -261,7 +268,7 @@ if [ "$INSTALL" = 1 ] && [ -n "$PM" ]; then
       [ -n "$(pkg_version "$p")" ] || { info "${p} is not in this feed - skipped"; continue; }
       pkg_install "$p" >/dev/null 2>&1 && info "installed ${p}" || warn "could not install ${p}"
     done
-  else
+  elif [ -n "$WANT" ]; then
     info "skipped - the broker and sqlite3 tests below will be skipped too"
   fi
 fi
@@ -346,7 +353,10 @@ new s.Database(':memory:').get('select sqlite_version() v', (e, r) => {
         pass "sqlite3 installs and runs here (SQLite $(cat "$SQDIR/run.log"))"
       else
         fail "sqlite3 would not install or load on this router. Last lines:"
-        tail -8 "$SQDIR/npm.log" "$SQDIR/run.log" 2>/dev/null | sed 's/^/        /'
+        # The error is at the TOP of run.log (a dlopen failure names the missing library or symbol
+        # there); the bottom is only the stack trace.
+        tail -8 "$SQDIR/npm.log" 2>/dev/null | sed 's/^/        /'
+        head -6 "$SQDIR/run.log" 2>/dev/null | sed 's/^/        /'
       fi
       cd /
     fi

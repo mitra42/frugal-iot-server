@@ -68,6 +68,29 @@ fileinfo() {
 PROBLEMS=()
 problem() { PROBLEMS+=("$1"); }
 
+# OpenWrt (install-openwrt.sh, docs/OPENWRT.md) has no systemd: services are procd init scripts in
+# /etc/init.d, everything logs to syslog (logread), it runs as root with usually no sudo, and packages
+# come from opkg or apk. Every check that differs goes through these, so on a Pi each does exactly
+# what it did before.
+OPENWRT=0; [[ -f /etc/openwrt_release ]] && OPENWRT=1
+if (( OPENWRT )); then
+  MACHINE="router"; INSTALLER="install-openwrt.sh --upgrade"; SUDO=""; DOC="docs/OPENWRT.md"
+  if have apk; then PKGADD="apk add"; else PKGADD="opkg install"; fi
+else
+  MACHINE="Pi"; INSTALLER="install-pi.sh"; SUDO="sudo "; DOC="docs/INSTALLATION.md"
+fi
+# A section title's step numbers are docs/INSTALLATION.md's, which mean nothing on OpenWrt
+steps() { (( OPENWRT )) || print -rn -- " ($*)"; }
+restart_hint() { if (( OPENWRT )); then print -rn -- "/etc/init.d/$1 restart"; else print -rn -- "sudo systemctl restart $1"; fi; }
+# procd knows whether an instance is running; ubus asks it. pidof is the fallback, and enough for mosquitto.
+procd_running() {
+  if have ubus; then
+    ubus call service list "{\"name\":\"$1\"}" 2>/dev/null | grep -q '"running": true'
+  else
+    pidof "${2:-$1}" >/dev/null 2>&1
+  fi
+}
+
 section "When and where"
 item "date:        $(date 2>/dev/null)"
 item "host:        $(hostname 2>/dev/null)"
@@ -80,6 +103,8 @@ have uname && item "kernel:      $(uname -srm)"
 [[ -r /proc/device-tree/model ]] && item "board:       $(tr -d '\0' < /proc/device-tree/model)"
 have free && item "memory:      $(free -h | awk '/^Mem:/ {print $3 " used of " $2 ", " $7 " available"}')"
 have df && item "disk (/):    $(df -h / | awk 'NR==2 {print $3 " used of " $2 ", " $4 " free"}')"
+# A router's own flash is tiny; the install is on a USB drive, and that is the one that fills up
+(( OPENWRT )) && have df && item "disk (here): $(df -h . | awk 'NR==2 {print $3 " used of " $2 ", " $4 " free on " $6}')"
 if have timedatectl; then
   item "clock:       $(timedatectl show -p NTPSynchronized --value 2>/dev/null | sed 's/^yes$/synchronized with a time server/; s/^no$/NOT synchronized - timestamps may be wrong/')"
 fi
@@ -96,7 +121,7 @@ for c in node npm sqlite3 zsh mosquitto mosquitto_passwd mosquitto_sub; do
     esac
   else
     item "$c: NOT INSTALLED"
-    [[ $c == (node|npm|sqlite3) ]] && problem "$c is not installed - see docs/INSTALLATION.md step 3"
+    [[ $c == (node|npm|sqlite3) ]] && problem "$c is not installed - see ${DOC}$( (( OPENWRT )) || print -rn -- ' step 3')"
   fi
 done
 
@@ -122,9 +147,14 @@ if [[ -d node_modules/sqlite3 ]]; then
     item "sqlite3 native module: builds and loads OK"
   else
     item "sqlite3 native module: PRESENT BUT NOT BUILT"
+    if (( OPENWRT )); then
+      # No compiler on a router: the ready-made binary for this CPU and musl is all there is
+      problem "node_modules/sqlite3 has no compiled binding that loads, so the server cannot start. OpenWrt has no compiler to build one; see docs/OPENWRT.md, and what openwrt-preflight.sh says about sqlite3"
+    else
     problem "node_modules/sqlite3 has no compiled binding, so the server cannot start. Build it with:
       npm rebuild sqlite3 --foreground-scripts
     (about 40 minutes on a Pi Zero W; needs build-essential python3-dev python3-setuptools)"
+    fi
   fi
 fi
 if [[ -f config.d/mqtt.yaml ]]; then item "broker configured as: $(grep -h '^broker:' config.d/mqtt.yaml 2>/dev/null)"; fi
@@ -230,7 +260,7 @@ if [[ -f "${PKG_EXTRAS}/mosquitto.conf" ]] && (( ${#BROKER_CONF_FILES} )); then
         elsewhere) item "    (fine)     ${l#*$'\t'}" ;;
       esac
     done
-    (( CONF_REAL )) && problem "The broker's configuration differs from this release's in ${CONF_REAL} setting(s) - see \"Mosquitto configuration\" above. Add them to a file in /etc/mosquitto/conf.d/ (or re-run install-pi.sh on a Pi it set up), then: sudo systemctl restart mosquitto"
+    (( CONF_REAL )) && problem "The broker's configuration differs from this release's in ${CONF_REAL} setting(s) - see \"Mosquitto configuration\" above. Add them to a file in /etc/mosquitto/conf.d/ (or re-run ${INSTALLER} on a ${MACHINE} it set up), then: $(restart_hint mosquitto)"
   fi
 fi
 
@@ -254,7 +284,12 @@ if [[ -n "$CONFIGURED_PWFILE" ]]; then
     for f in config.d/organizations/*.yaml(N); do
       if print -r -- "$PWACCOUNTS" | grep -qx "${f:t:r}"; then
         item "  ${f:t:r}: the organization's shared account, retired by S8"
+        if (( OPENWRT )); then
+          # As root, mosquitto_passwd leaves the file root's, which the broker cannot read after dropping to mosquitto
+          problem "The password file still has the shared account '${f:t:r}', which can publish anything in that organization. Remove it: mosquitto_passwd -D $CONFIGURED_PWFILE ${f:t:r} && chown mosquitto:mosquitto $CONFIGURED_PWFILE && chmod 600 $CONFIGURED_PWFILE && /etc/init.d/mosquitto restart"
+        else
         problem "The password file still has the shared account '${f:t:r}', which can publish anything in that organization. Remove it: sudo mosquitto_passwd -D $CONFIGURED_PWFILE ${f:t:r} && sudo systemctl reload mosquitto"
+        fi
       fi
     done
   fi
@@ -263,16 +298,29 @@ else
   problem "No password_file configured - the broker would allow anonymous access or reject everything"
 fi
 item "candidate locations, whether or not configured:"
-for f in /var/lib/mosquitto/passwords /etc/mosquitto/mosquitto_passwords; do
+# install-openwrt.sh keeps the broker's state in /etc/mosquitto/state, because /var is in RAM there
+if (( OPENWRT )); then PWCANDIDATES=(/etc/mosquitto/state/passwords); PWDIRS=(/etc/mosquitto/state /etc/mosquitto)
+else PWCANDIDATES=(/var/lib/mosquitto/passwords /etc/mosquitto/mosquitto_passwords); PWDIRS=(/var/lib/mosquitto /etc/mosquitto); fi
+for f in $PWCANDIDATES; do
   item "  ${f}: $(fileinfo $f)"
 done
 item "directories they live in:"
-for d in /var/lib/mosquitto /etc/mosquitto; do
+for d in $PWDIRS; do
   item "  ${d}: $(fileinfo $d)"
 done
 
 section "Mosquitto service"
-if have systemctl; then
+if (( OPENWRT )); then
+  if [[ -x /etc/init.d/mosquitto ]]; then
+    item "enabled:     $(/etc/init.d/mosquitto enabled 2>/dev/null && print -r -- enabled || print -r -- disabled)"
+    if pidof mosquitto >/dev/null 2>&1; then item "active:      running"
+    else item "active:      NOT RUNNING"; problem "Mosquitto is not running - see its log, quoted above under 'Mosquitto service'"; fi
+  else
+    item "no /etc/init.d/mosquitto - mosquitto is not installed"
+  fi
+  print -r -- "  --- last 12 lines it logged (logread -e mosquitto; this is where startup errors appear) ---"
+  { logread -e mosquitto 2>&1 || true; } | tail -12 | sed 's/^/      /'
+elif have systemctl; then
   item "enabled:     $(systemctl is-enabled mosquitto 2>&1)"
   item "active:      $(systemctl is-active mosquitto 2>&1)"
   [[ "$(systemctl is-active mosquitto 2>/dev/null)" != "active" ]] && problem "Mosquitto is not running - see its own log, quoted above under 'Mosquitto service'"
@@ -282,10 +330,13 @@ else
   item "systemctl not available on this machine"
 fi
 # Debian's mosquitto logs to a file rather than the journal, so this is where the real reason is.
+# OpenWrt's goes to syslog, shown above, unless a log_dest file was set by hand.
 MOSQUITTO_LOG=$(broker_conf_lines log_dest | awk '$2 == "file" {print $3}' | tail -1)
-[[ -z "$MOSQUITTO_LOG" ]] && MOSQUITTO_LOG=/var/log/mosquitto/mosquitto.log
-item "its own log file: ${MOSQUITTO_LOG} ($(fileinfo $MOSQUITTO_LOG))"
-if [[ -r "$MOSQUITTO_LOG" ]]; then
+[[ -z "$MOSQUITTO_LOG" ]] && (( ! OPENWRT )) && MOSQUITTO_LOG=/var/log/mosquitto/mosquitto.log
+[[ -n "$MOSQUITTO_LOG" ]] && item "its own log file: ${MOSQUITTO_LOG} ($(fileinfo $MOSQUITTO_LOG))"
+if [[ -z "$MOSQUITTO_LOG" ]]; then
+  :
+elif [[ -r "$MOSQUITTO_LOG" ]]; then
   print -r -- "  --- last 12 lines of that log (this is where startup errors appear) ---"
   tail -12 "$MOSQUITTO_LOG" 2>&1 | sed 's/^/      /'
 elif [[ -e "$MOSQUITTO_LOG" ]]; then
@@ -317,7 +368,17 @@ else
 fi
 
 section "Frugal IoT server service"
-if have systemctl; then
+if (( OPENWRT )); then
+  if [[ -x /etc/init.d/frugaliot ]]; then
+    item "enabled:     $(/etc/init.d/frugaliot enabled 2>/dev/null && print -r -- enabled || print -r -- disabled)"
+    if procd_running frugaliot node; then item "active:      running"
+    else item "active:      NOT RUNNING"; problem "The frugaliot service is not running - its log is above; start it with: /etc/init.d/frugaliot start"; fi
+    print -r -- "  --- last 20 lines it logged (logread -e frugaliot) ---"
+    { logread -e frugaliot 2>&1 || true; } | tail -20 | sed 's/^/      /'
+  else
+    item "no /etc/init.d/frugaliot - install-openwrt.sh has not got as far as running the server as a service"
+  fi
+elif have systemctl; then
   if systemctl list-unit-files 2>/dev/null | grep -q '^frugaliot.service'; then
     item "enabled:     $(systemctl is-enabled frugaliot 2>&1)"
     item "active:      $(systemctl is-active frugaliot 2>&1)"
@@ -330,7 +391,7 @@ else
   item "systemctl not available on this machine"
 fi
 
-section "Name resolution (steps 3, 4)"
+section "Name resolution$(steps steps 3, 4)"
 # The broker URL in config.d/mqtt.yaml has to resolve from every machine that uses it - this one,
 # and whatever browser or node talks to it.
 BROKER_URL=$(grep -h '^broker:' config.d/mqtt.yaml 2>/dev/null | awk '{print $2}')
@@ -349,7 +410,7 @@ if [[ -n "$BROKER_HOST" ]]; then
     item "  resolves to $BROKER_ADDRS from this machine"
     if print -r -- "$BROKER_ADDRS" | grep -q ':'; then
       item "  it offers an IPv6 address as well: a client that picks that one fails on its own if"
-      item "  the address is transient. Check 'journalctl -u avahi-daemon' for it being withdrawn."
+      item "  the address is transient.$( (( OPENWRT )) || print -rn -- " Check 'journalctl -u avahi-daemon' for it being withdrawn.")"
     fi
   elif have ping && ping -c1 -W2 "$BROKER_HOST" >/dev/null 2>&1; then
     item "  answers ping from this machine"
@@ -383,6 +444,18 @@ if have ss; then
     item "  nothing is connected - not even this server's own logger"
     problem "No client is connected to the broker. If the frugaliot service is running, its logger should be - check its journal above for 'mqtt <org> connect'"
   fi
+elif (( OPENWRT )) && have netstat; then
+  # BusyBox (OpenWrt) has no ss. Not used elsewhere: BSD netstat (macOS) prints different columns. Local address is $4, peer $5; the same both-ends-here caution applies.
+  BROKER_CONNS=$(netstat -tn 2>/dev/null |
+    awk '$6 == "ESTABLISHED" && $4 ~ /:(1883|9012)$/ {print $5 " -> " $4}' || true)
+  CONN_COUNT=$(print -r -- "$BROKER_CONNS" | grep -c . || true)
+  item "clients connected to 1883/9012: ${CONN_COUNT:-0}"
+  if [[ -n "$BROKER_CONNS" ]]; then
+    print -r -- "$BROKER_CONNS" | sed 's/^/      /'
+  else
+    item "  nothing is connected - not even this server's own logger"
+    problem "No client is connected to the broker. If the frugaliot service is running, its logger should be - check its log above for 'mqtt <org> connect'"
+  fi
 else
   item "ss not available - cannot list connections"
 fi
@@ -413,7 +486,7 @@ if [[ -z "$DYNPLUGIN" ]]; then
   problem "mosquitto's dynamic security plugin is not configured. Every broker account is created through it, so without it nothing can connect and nothing is recorded."
   if [[ -n "$(print -rl -- /usr/lib/*/mosquitto_dynamic_security.so(N) /usr/lib/mosquitto_dynamic_security.so(N) 2>/dev/null)" ]]; then
     item "  the plugin IS installed on this machine, so re-running the install script would enable it"
-    problem "mosquitto's dynamic security plugin is installed but not configured - re-run install-pi.sh"
+    problem "mosquitto's dynamic security plugin is installed but not configured - re-run ${INSTALLER}"
   else
     item "  the plugin is not installed on this machine either (mosquitto package does not ship it here)"
     problem "This machine's mosquitto has no dynamic security plugin - install a mosquitto that ships mosquitto_dynamic_security.so"
@@ -436,8 +509,17 @@ else
   # ordinary reader too - it runs as the account in the unit file, and a secrets.yaml it cannot read
   # leaves it with no credential to hand a browser, whatever is written inside.
   item "  secrets file: config.d/secrets.yaml $(fileinfo config.d/secrets.yaml)"
+  if (( OPENWRT )); then
+    # procd: a "user" parameter in the init script, and root without one (install-openwrt.sh's default)
+    SERVICE_USER=""
+    if [[ -f /etc/init.d/frugaliot ]]; then
+      SERVICE_USER=$(awk '/procd_set_param[[:space:]]+user[[:space:]]/ {print $3}' /etc/init.d/frugaliot 2>/dev/null | head -1) || true
+      [[ -z "$SERVICE_USER" ]] && SERVICE_USER=root
+    fi
+  else
   SERVICE_USER=$(sed -n 's/^User=//p' /etc/systemd/system/frugaliot.service 2>/dev/null | head -1)
   [[ -z "$SERVICE_USER" ]] && SERVICE_USER=$(sudo -n sed -n 's/^User=//p' /etc/systemd/system/frugaliot.service 2>/dev/null | head -1)
+  fi
   secret_value() {   # name -> its value, with sudo if reading it plainly gives nothing
     local v
     v=$(sed -n "s/^$1:[[:space:]]*//p" config.d/secrets.yaml 2>/dev/null | tr -d "\"'" | head -1)
@@ -449,9 +531,9 @@ else
   if [[ -f config.d/secrets.yaml && -n "$SERVICE_USER" ]] && have stat; then
     SECRETS_OWNER=$(stat -c '%U' config.d/secrets.yaml 2>/dev/null || true)
     if [[ -n "$SECRETS_OWNER" && "$SECRETS_OWNER" != "$SERVICE_USER" && "$SECRETS_OWNER" != root ]]; then
-      problem "config.d/secrets.yaml belongs to ${SECRETS_OWNER} but the server runs as ${SERVICE_USER}, so the server cannot read it. Fix with: sudo chown ${SERVICE_USER} config.d/secrets.yaml"
+      problem "config.d/secrets.yaml belongs to ${SECRETS_OWNER} but the server runs as ${SERVICE_USER}, so the server cannot read it. Fix with: ${SUDO}chown ${SERVICE_USER} config.d/secrets.yaml"
     elif [[ "$SECRETS_OWNER" == root && "$SERVICE_USER" != root ]]; then
-      problem "config.d/secrets.yaml belongs to root but the server runs as ${SERVICE_USER}, so the server reads nothing from it - every login is told live data is unavailable. Fix with: sudo chown ${SERVICE_USER} config.d/secrets.yaml && sudo systemctl restart frugaliot"
+      problem "config.d/secrets.yaml belongs to root but the server runs as ${SERVICE_USER}, so the server reads nothing from it - every login is told live data is unavailable. Fix with: ${SUDO}chown ${SERVICE_USER} config.d/secrets.yaml && $(restart_hint frugaliot)"
     fi
   fi
   # Without this a login gets no broker credential at all, whatever else is right - which shows up
@@ -491,7 +573,7 @@ else
   fi
 fi
 
-section "Broker authentication (steps 5, 6)"
+section "Broker authentication$(steps steps 5, 6)"
 if have mosquitto_sub; then
   # A wrong password must be refused - that is the check in step 5
   WRONGOUT=$(mosquitto_sub -h localhost -u nobody -P wrong -t '#' -W 2 2>&1)
@@ -525,7 +607,8 @@ if have mosquitto_sub; then
     fi
   done
 else
-  item "mosquitto_sub not installed - cannot test broker logins (sudo apt install mosquitto-clients)"
+  if (( OPENWRT )); then item "mosquitto_sub not installed - cannot test broker logins (${PKGADD} mosquitto-client-ssl)"
+  else item "mosquitto_sub not installed - cannot test broker logins (sudo apt install mosquitto-clients)"; fi
 fi
 
 section "Bridge to a production server (optional)"
@@ -541,7 +624,7 @@ if [[ -z "$BRIDGENAMES" ]] && (( ${#BROKER_CONF_UNREADABLE} )); then
   item "cannot tell whether a bridge is configured: not readable as $(id -un) - ${(j:, :)BROKER_CONF_UNREADABLE}"
   item "  sudo npx --no frugal-iot-diagnostic   reads them"
 elif [[ -z "$BRIDGENAMES" ]]; then
-  item "no bridge configured - readings stay on this Pi"
+  item "no bridge configured - readings stay on this ${MACHINE}"
 else
   for b in ${(f)BRIDGENAMES}; do item "configured bridge: $b"; done
   # What it is set to relay and where. remote_password is deliberately not among these.
@@ -571,7 +654,7 @@ else
           if [[ "${line##* }" == "1" ]]; then
             item "live state: ${BNAME} is CONNECTED to production"
           else
-            item "live state: ${BNAME} is DOWN - this Pi is recording locally only"
+            item "live state: ${BNAME} is DOWN - this ${MACHINE} is recording locally only"
             problem "Bridge '${BNAME}' is not connected to production - readings since it dropped will not appear there"
           fi
         done
@@ -582,7 +665,7 @@ else
   fi
 fi
 
-section "Web server (step 7)"
+section "Web server$(steps step 7)"
 # The directories the server serves from, as the server itself would read them: config.d/server.yaml
 # replaces config.yaml's "server:" whole, relative paths are from here, and two have defaults. Each
 # is reported only if it is not there. A wrong one is silent at startup and shows up only as 404s
@@ -639,7 +722,7 @@ if have curl; then
   HOMECODE=$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://localhost:${WEBPORT}/ 2>/dev/null)
   if [[ "$HOMECODE" == "000" ]]; then
     item "nothing is answering on port ${WEBPORT} - the server is not running"
-    item "  (expected if you have not reached step 7 yet; otherwise start it, or see the frugaliot service below)"
+    item "  ($( (( OPENWRT )) || print -rn -- 'expected if you have not reached step 7 yet; otherwise ')start it, or see the frugaliot service below)"
   else
     item "GET /            -> ${HOMECODE} (expect 200)"
     item "GET /config.json -> $(curl -s -o /dev/null -w '%{http_code}' -m 5 http://localhost:${WEBPORT}/config.json 2>/dev/null) (expect 401 when not logged in)"
@@ -649,7 +732,7 @@ else
   item "curl not installed - cannot test the web server"
 fi
 
-section "Logged data (step 9)"
+section "Logged data$(steps step 9)"
 if [[ -d data ]]; then
   DATADIRS=(data/*(N/))
   if (( ${#DATADIRS} )); then
@@ -657,11 +740,15 @@ if [[ -d data ]]; then
       item "${d}: $(find $d -type f 2>/dev/null | wc -l | tr -d ' ') files, newest $(ls -t $d/**/*(N.om[1]) 2>/dev/null | head -1)"
     done
   else
-    item "data/ is empty - no readings logged yet, which is expected until a node reports (step 9)"
+    item "data/ is empty - no readings logged yet, which is expected until a node reports$(steps step 9)"
   fi
 fi
 
 section "Backups"
+if (( OPENWRT )); then
+  # frugal-iot-backup and -restore are systemd timers and units; there is no OpenWrt version yet
+  item "not available on OpenWrt - frugal-iot-backup runs from a systemd timer"
+else
 # A nightly timer that has quietly stopped looks exactly like one that works, so say how old the
 # newest snapshot is. Only a problem once the timer is installed - before that, nothing promised one.
 BACKUP_DIR=/var/backups/frugal-iot
@@ -706,8 +793,9 @@ if [[ -e "$RESTORE_LOCK" ]] || { have sudo && sudo -n test -e "$RESTORE_LOCK" 2>
     problem "A restore did not finish, so this machine may have a mix of old and restored files. Finish it (safe to run again): npx --no frugal-iot-restore ${RESTORE_SNAP:-<snapshot>} ${RESTORE_MODE:-state} force"
   fi
 fi
+fi
 
-section "Wear on the SD card"
+if (( OPENWRT )); then section "Wear on the drive"; else section "Wear on the SD card"; fi
 # An SD card wears out from being written to, and a server logging sensor readings writes constantly
 # unless told not to. This reports how much is actually being written and whether the settings that
 # reduce it are in force. There is no threshold to compare against - run it twice a few days apart
@@ -715,9 +803,15 @@ section "Wear on the SD card"
 if [[ -r /proc/diskstats && -r /proc/uptime ]]; then
   # Field 10 of each line is sectors written, and a sector is 512 bytes. Take the whole card rather
   # than a partition (mmcblk0, not mmcblk0p2) so the boot partition and swap are included too.
+  if (( OPENWRT )); then
+    # The drive the install is on (a USB drive, /dev/sda1 -> sda), not the router's flash
+    ROOTDEV=$(df -P . 2>/dev/null | awk 'NR==2 {print $1}') || true
+    ROOTDISK=$(print -r -- "${ROOTDEV:t}" | sed -E 's/p?[0-9]+$//')
+  else
   ROOTDEV=$( (have findmnt && findmnt -no SOURCE / 2>/dev/null) || print -r -- "" )
   ROOTDISK=${${ROOTDEV:t}%p[0-9]*}      # /dev/mmcblk0p2 -> mmcblk0
   [[ -z "$ROOTDISK" ]] && ROOTDISK=mmcblk0
+  fi
   WRITTEN=$(awk -v d="$ROOTDISK" '$3 == d {print $10}' /proc/diskstats 2>/dev/null)
   UPSECS=$(awk '{print int($1)}' /proc/uptime 2>/dev/null)
   if [[ -n "$WRITTEN" && -n "$UPSECS" && "$UPSECS" -gt 0 ]]; then
@@ -740,10 +834,17 @@ if [[ -r /proc/sys/vm/swappiness ]]; then
   SWAPPINESS=$(< /proc/sys/vm/swappiness)
   item "swappiness:  ${SWAPPINESS} (1 means swap only when there is no alternative)"
 fi
+if (( OPENWRT )); then
+  # BusyBox swapon has no --show
+  item "swap areas:  $(awk 'NR > 1 {printf "%s;", $1}' /proc/swaps 2>/dev/null)"
+else
 have swapon && item "swap areas:  $(swapon --show=NAME,TYPE,SIZE,USED --noheadings 2>/dev/null | tr '\n' ';' || print -r -- '(none)')"
+fi
 
 # The journal is the other thing that writes on every event, if it is kept on disk at all
-if [[ -d /var/log/journal ]]; then
+if (( OPENWRT )); then
+  :   # syslog is a ring buffer in RAM (logread) unless log_file was set
+elif [[ -d /var/log/journal ]]; then
   item "journal:     stored on disk in /var/log/journal - every logged line is a write"
   have journalctl && item "  using:     $(journalctl --disk-usage 2>/dev/null | sed 's/^Archived and active journals take up //')"
 else
@@ -771,7 +872,9 @@ if (( ${#BROKER_CONF_FILES} )); then
     item "mosquitto connections: logged - every connect and disconnect is a write"
   fi
 fi
-if [[ -e "$MOSQUITTO_LOG" ]]; then
+if [[ -z "$MOSQUITTO_LOG" ]]; then
+  :   # OpenWrt with no log_dest file: syslog, in RAM
+elif [[ -e "$MOSQUITTO_LOG" ]]; then
   item "mosquitto log size:  $(fileinfo $MOSQUITTO_LOG | awk '{print $3, $4}')"
 else
   item "mosquitto log size:  no log file at ${MOSQUITTO_LOG}"

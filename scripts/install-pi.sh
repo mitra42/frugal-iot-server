@@ -673,7 +673,7 @@ else
 fi
 
 step "Setting up the server's directory"
-as_user_sh "cd '${INSTALL_DIR}' && npx --no frugal-iot-init"
+as_user_sh "cd '${INSTALL_DIR}' && FRUGAL_IOT_INSTALLER=1 npx --no frugal-iot-init"
 ok "configuration, directories and database in place"
 
 step "Pointing the server at this Pi's own broker"
@@ -894,7 +894,7 @@ if [[ -f "${INSTALL_DIR}/config.d/organizations/${ORG_ID}.yaml" ]]; then
 else
   # Writes the organization's yaml, creates a login account of the same name with that password,
   # grants it admin, makes its OTA directory, and builds its roles and groups on the broker
-  as_user_sh "cd '${INSTALL_DIR}' && npx --no frugal-iot-addorganization '${ORG_ID}' '${ORG_NAME}' '${ORG_EMAIL}' '${ORG_PHONE}' '${LOGIN_PW}'"
+  as_user_sh "cd '${INSTALL_DIR}' && FRUGAL_IOT_INSTALLER=1 npx --no frugal-iot-addorganization '${ORG_ID}' '${ORG_NAME}' '${ORG_EMAIL}' '${ORG_PHONE}' '${LOGIN_PW}'"
   ok "organization ${ORG_ID} created"
 fi
 

@@ -981,6 +981,19 @@ relays readings as before. Nothing derived from a password travels either way, a
 issues its own broker credentials, so the same person has different ones on the Pi and on production. Revoking a
 permission on production removes it here on the next pull. See SECURITY.md.
 
+**What people may do is production's.** Each pull replaces the Pi's copy of the organization's
+permissions - including what is public in it - with production's. So a change made on production
+reaches the Pi by itself, and one made on the Pi's dashboard to those people is undone at the next
+pull. Logins made on the Pi itself, and their permissions, are the Pi's own and are left alone - but
+a login on the Pi with the **same name** as one on production wins, and production's is not taken.
+The installer creates a login named after the organization, so if production has one of that name
+too, it cannot be used on the Pi; give the people concerned their own logins on production instead.
+(An OpenWrt router can be installed as a bridge from the start, which avoids this: docs/OPENWRT.md.)
+
+**Projects are not shared.** Create on the Pi's dashboard each project that has nodes at this site,
+with the same name as on production - a node enrols with the Pi, which refuses a project it does not
+know. Production's other projects need nothing here: readings only travel from the Pi to production.
+
 #### 11a. Preparing a production server to accept bridges
 
 Once per production server, not per Pi — and if bridging to `frugaliot.naturalinnovation.org`

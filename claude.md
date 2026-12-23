@@ -632,8 +632,10 @@ with `id >= 1000` (`REPLICA_ID_OFFSET`). Three things follow, and each is easy t
 
 * **Any query over those tables is now asking about both kinds.** `id >= REPLICA_ID_OFFSET` is what
   distinguishes them; `isReplicatedId()` is the one place that decides.
-* **Each pull replaces that organization's replicated rows.** That is how revocation works, so a
-  local row that strayed above the offset would be deleted on the next poll.
+* **Each pull replaces that organization's replicated rows** - and its id-0 ("everyone") rows, since
+  what is public is production's to say too; they were once only added to, so un-publishing on
+  production never reached the Pi. That is how revocation works, so a local row that strayed above
+  the offset would be deleted on the next poll.
 * **The offset, not the production id.** Both machines allocate from `AUTOINCREMENT` starting at 2 -
   `addorganization` creates a login on the Pi too - so production's ids collide with local ones.
 

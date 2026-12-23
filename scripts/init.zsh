@@ -332,9 +332,24 @@ unit_path() {
   systemctl show -p FragmentPath --value "$1" 2>/dev/null || true
 }
 
+# An installer (install-pi.sh, install-openwrt.sh) runs this BEFORE it installs the release's broker
+# configuration and service, so comparing them here only lists what the installer is about to fix -
+# a page of "missing" that a first-time reader takes for errors. FRUGAL_IOT_INSTALLER says so.
+INSTALLER=${FRUGAL_IOT_INSTALLER:-}
+# Advice differs on a router: no sudo or systemd, and its installer is the one to re-run
+if [[ -f /etc/openwrt_release ]]; then
+  REINSTALL="re-running install-openwrt.sh --upgrade does that"
+  RESTART_MQ="/etc/init.d/mosquitto restart"
+else
+  REINSTALL="on a Pi set up by install-pi.sh, re-running it does that"
+  RESTART_MQ="sudo systemctl restart mosquitto"
+fi
+
 # The broker: what it reads, asked of its own configuration
 source "${PKG}/scripts/broker-config.zsh"
-broker_conf_read
+BROKER_CONF_FILES=()
+BROKER_CONF_UNREADABLE=()
+[[ -z "$INSTALLER" ]] && broker_conf_read
 BROKER_FINDINGS=""
 if (( ${#BROKER_CONF_FILES} )); then
   BROKER_FINDINGS=$(broker_conf_compare "${PKG}/extras/mosquitto.conf")
@@ -342,11 +357,13 @@ if (( ${#BROKER_CONF_FILES} )); then
   [[ -n "$BROKER_SETTING" ]] && check_installed "${PKG}/extras/aclfile" "$BROKER_SETTING" subset
 fi
 
-SERVICE_UNIT=$(unit_path frugaliot.service)
+SERVICE_UNIT=""
+[[ -z "$INSTALLER" ]] && SERVICE_UNIT=$(unit_path frugaliot.service)
 [[ -n "$SERVICE_UNIT" ]] && check_installed "${PKG}/extras/frugaliot.service" "$SERVICE_UNIT" service
 # The setup network's watchdog exists only on a Pi with WiFi that install-pi.sh gave one. Anywhere
 # else it is simply not there, and saying so at every upgrade was noise.
-WATCHDOG_UNIT=$(unit_path frugaliot-ap-watchdog.service)
+WATCHDOG_UNIT=""
+[[ -z "$INSTALLER" ]] && WATCHDOG_UNIT=$(unit_path frugaliot-ap-watchdog.service)
 if [[ -n "$WATCHDOG_UNIT" ]]; then
   check_installed "${PKG}/extras/frugaliot-ap-watchdog.service" "$WATCHDOG_UNIT" exact
   check_installed "${PKG}/extras/frugaliot-ap-watchdog.timer" "$(unit_path frugaliot-ap-watchdog.timer)" exact
@@ -380,8 +397,8 @@ if [[ -n "$BROKER_FINDINGS" ]]; then
     esac
   done
   if (( BROKER_REAL )); then
-    echo "To bring it in line, put the settings above in any file in /etc/mosquitto/conf.d/ - on a Pi"
-    echo "set up by install-pi.sh, re-running it does that - then: sudo systemctl restart mosquitto"
+    echo "To bring it in line, put the settings above in any file in /etc/mosquitto/conf.d/ -"
+    echo "${REINSTALL} - then: ${RESTART_MQ}"
   fi
 fi
 (( ${#BROKER_CONF_UNREADABLE} )) &&
@@ -395,8 +412,8 @@ if (( ${#STALE} )); then
     echo "  ${STALE[$i]%%|*}"
     print -r -- "${STALE_LINES[$i]}" | sed 's/^/      /'
   done
-  echo "Bring them in line by hand - change the \"here only\" lines to the \"release only\" ones - or on"
-  echo "a Pi set up by it, by re-running install-pi.sh. The whole difference, if you want it:"
+  echo "Bring them in line by hand - change the \"here only\" lines to the \"release only\" ones - or"
+  echo "${REINSTALL}. The whole difference, if you want it:"
   for e in $STALE; do echo "  sudo diff ${e%%|*} ${e#*|}"; done
 fi
 
@@ -407,7 +424,9 @@ if (( ${#UNREADABLE} )); then
   echo "To compare them too: sudo -v, then run this again"
 fi
 
-if (( FRESH_DB )); then
+if [[ -n "$INSTALLER" ]]; then
+  :   # the installer carries on with the next steps itself, and says what is left at the end
+elif (( FRESH_DB )); then
   echo
   echo "Ready. Next:"
   echo "  npx --no frugal-iot-setpassword superuser <password>            # so you can log in as the administrator"

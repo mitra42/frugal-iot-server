@@ -79,6 +79,24 @@ if [[ -z "$ORG_ID" || -z "$PROD_HOST" || -z "$ACCOUNT" ]]; then usage; fi
 
 BRIDGE_CONF=/etc/mosquitto/conf.d/frugal-iot-bridge.conf
 
+# A Pi, or an OpenWrt router set up by install-openwrt.sh. The router runs this as root with no sudo,
+# no systemd - procd init scripts instead - no install(1) in BusyBox, and the broker logs to syslog.
+if [[ -f /etc/openwrt_release ]]; then
+  as_root() { "$@"; }
+  mq_restart() { /etc/init.d/mosquitto restart; }
+  mq_running() { pidof mosquitto >/dev/null; }
+  MQ_LOG="logread -e mosquitto | tail -20"
+  MQ_RESTART="/etc/init.d/mosquitto restart"
+  SERVER_RESTART="/etc/init.d/frugaliot restart"
+else
+  as_root() { if (( EUID == 0 )); then "$@"; else sudo "$@"; fi; }
+  mq_restart() { as_root systemctl restart mosquitto; }
+  mq_running() { [[ "$(systemctl is-active mosquitto 2>/dev/null)" == "active" ]]; }
+  MQ_LOG="sudo tail -20 /var/log/mosquitto/mosquitto.log"
+  MQ_RESTART="sudo systemctl restart mosquitto"
+  SERVER_RESTART="sudo systemctl restart frugaliot"
+fi
+
 # This Pi has to know the organization too, or its own logger will not be recording what it relays.
 if [[ ! -f "config.d/organizations/${ORG_ID}.yaml" ]]; then
   echo "Error: no config.d/organizations/${ORG_ID}.yaml here." >&2
@@ -148,18 +166,21 @@ fi
 # Mode 600 because it holds the password. Mosquitto reads its configuration as root, before
 # dropping privileges, so it can still read it - unlike the TLS key, which it reads afterwards.
 echo "Writing ${BRIDGE_CONF} ..."
-sudo install -o root -g root -m 600 "$TMP" "$BRIDGE_CONF"
+as_root cp "$TMP" "${BRIDGE_CONF}.new"
+as_root chmod 600 "${BRIDGE_CONF}.new"
+as_root chown root:root "${BRIDGE_CONF}.new"
+as_root mv "${BRIDGE_CONF}.new" "$BRIDGE_CONF"
 
 # A restart, not a reload: mosquitto does not pick up bridges on a reload signal. Every node
 # reconnects on its own afterwards.
 echo "Restarting mosquitto (nodes will reconnect on their own) ..."
-sudo systemctl restart mosquitto
+mq_restart
 sleep 4
 
-if [[ "$(systemctl is-active mosquitto 2>/dev/null)" != "active" ]]; then
+if ! mq_running; then
   echo "Error: mosquitto did not come back up. Its own log says why:" >&2
-  echo "  sudo tail -20 /var/log/mosquitto/mosquitto.log" >&2
-  echo "To undo this: sudo rm ${BRIDGE_CONF} && sudo systemctl restart mosquitto" >&2
+  echo "  ${MQ_LOG}" >&2
+  echo "To undo this: $( [[ -f /etc/openwrt_release ]] || echo 'sudo ')rm ${BRIDGE_CONF} && ${MQ_RESTART}" >&2
   exit 1
 fi
 
@@ -173,7 +194,7 @@ if command -v mosquitto_sub >/dev/null; then
   secret_value() {
     local v
     v=$(sed -n "s/^$1:[[:space:]]*//p" config.d/secrets.yaml 2>/dev/null | tr -d "\"'" | head -1) || true
-    [[ -n "$v" ]] || v=$(sudo sed -n "s/^$1:[[:space:]]*//p" config.d/secrets.yaml 2>/dev/null | tr -d "\"'" | head -1) || true
+    [[ -n "$v" ]] || v=$(as_root sed -n "s/^$1:[[:space:]]*//p" config.d/secrets.yaml 2>/dev/null | tr -d "\"'" | head -1) || true
     print -r -- "$v"
   }
   DYNUSER=$(secret_value dynsec_admin_user)
@@ -198,7 +219,7 @@ elif [[ -z "$STATE" ]]; then
 else
   echo "Installed, but not connected yet (state=${STATE})."
   echo "It keeps retrying, so a wrong password or an unreachable port will show up in the log:"
-  echo "  sudo tail -20 /var/log/mosquitto/mosquitto.log"
+  echo "  ${MQ_LOG}"
   echo "and the state is reported by:  npx --no frugal-iot-diagnostic"
 fi
 # ---------------------------------------------------------------------------------------------
@@ -229,13 +250,11 @@ intervalSeconds: 900
 YAML
   # Appended, or the one line replaced: that file holds this server's own secrets too.
   if grep -q '^replica_token:' config.d/secrets.yaml 2>/dev/null; then
-    python3 - "$REPLICA_TOKEN" <<'PYEOF'
-import io, re, sys
-p = 'config.d/secrets.yaml'
-s = io.open(p, encoding='utf-8').read()
-io.open(p, 'w', encoding='utf-8').write(
-    re.sub(r'^replica_token:.*$', 'replica_token: "%s"' % sys.argv[1], s, count=1, flags=re.M))
-PYEOF
+    # node, not python: an OpenWrt router has no python, and the server's node is always here
+    node -e '
+const fs = require("fs"), p = "config.d/secrets.yaml";
+fs.writeFileSync(p, fs.readFileSync(p, "utf8").replace(/^replica_token:.*$/m, () => `replica_token: "${process.argv[1]}"`));
+' "$REPLICA_TOKEN"
   else
     {
       echo ""
@@ -247,7 +266,8 @@ PYEOF
   chmod 600 config.d/secrets.yaml
   echo ""
   echo "Wrote config.d/replica.yaml and stored the token in config.d/secrets.yaml."
-  echo "Restart the server to start pulling:  sudo systemctl restart frugaliot"
+  # An installer starts the server itself, after this
+  [[ -n "${FRUGAL_IOT_INSTALLER:-}" ]] || echo "Restart the server to start pulling:  ${SERVER_RESTART}"
 else
   echo ""
   echo "No replica token given - the bridge relays readings, but people registered on production"

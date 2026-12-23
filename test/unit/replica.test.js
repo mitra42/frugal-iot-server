@@ -135,11 +135,33 @@ describe('what the Pi does with it', () => {
     expect(err).toBeTruthy();
   });
 
-  it('does not replicate over id 0, which is local on every machine', async () => {
+  it('keeps id 0 as id 0 - "everyone" on every machine, not a replicated person', async () => {
     await apply(pi, 'myfarm', await replica(prod, 'myfarm'));
     const zero = await all(pi, 'SELECT * FROM permissions WHERE id = 0');
     expect(zero).toHaveLength(1);
     expect(zero[0].project).toBe('public');
+  });
+
+  it('what production stops making public stops being public here', async () => {
+    // addorganization on the Pi makes its own id-0 rows; production decides for a bridged org
+    await run(pi, "INSERT INTO permissions (id, capability, org, project) VALUES (0, 'READ', 'myfarm', '')");
+    await apply(pi, 'myfarm', await replica(prod, 'myfarm'));
+    await run(prod, 'DELETE FROM permissions WHERE id = 0');
+    await apply(pi, 'myfarm', await replica(prod, 'myfarm'));
+    expect(await all(pi, "SELECT * FROM permissions WHERE id = 0 AND org = 'myfarm'")).toHaveLength(0);
+  });
+
+  it('leaves what is public in other organizations alone', async () => {
+    await run(pi, "INSERT INTO permissions (id, capability, org, project) VALUES (0, 'READ', 'local', '')");
+    await apply(pi, 'myfarm', await replica(prod, 'myfarm'));
+    expect(await all(pi, "SELECT * FROM permissions WHERE id = 0 AND org = 'local'")).toHaveLength(1);
+  });
+
+  it('takes no permissions for a login it skipped', async () => {
+    await run(pi, "INSERT INTO users (username, name) VALUES ('alice', 'Local Alice')");
+    await apply(pi, 'myfarm', await replica(prod, 'myfarm'));
+    expect(await all(pi, 'SELECT * FROM permissions WHERE id = ?', [REPLICA_ID_OFFSET + 2])).toHaveLength(0);
+    expect(await all(pi, 'SELECT * FROM permissions WHERE id = ?', [REPLICA_ID_OFFSET + 3])).toHaveLength(1);
   });
 
   it('is idempotent - pulling twice changes nothing', async () => {

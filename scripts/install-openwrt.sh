@@ -47,6 +47,8 @@ ORG_ID=""; ORG_NAME=""; ORG_EMAIL=""; ORG_PHONE=""
 SUPER_PW=""; LOGIN_PW=""; BROKER_HOST=""
 INSTALL_DIR="/opt/frugal-iot"; RUN_USER="root"
 ASSUME_YES=0; DRY_RUN=0; FORCE=0; UPGRADE=0; DIR_GIVEN=0; USER_GIVEN=0
+BRIDGE_HOST=""; BRIDGE_ACCOUNT=""; BRIDGE_PW=""; REPLICA_TOKEN=""
+PACKAGE="frugal-iot-server"
 LOG="${FRUGAL_INSTALL_LOG:-none}"
 MQ_STATE="/etc/mosquitto/state"
 
@@ -72,6 +74,17 @@ Usage: sh install-openwrt.sh [options]
   --upgrade            upgrade an existing installation to the latest release. Everything else is
                        read from what is installed - the directory, the account, the organization -
                        so nothing from the first install needs remembering.
+
+ To make this router a bridge to a production server from the start (docs/OPENWRT.md, "Bridging"):
+  --bridge <production host> <bridge account>
+                       e.g. --bridge frugaliot.example.org bridge-shed. First add the bridge on
+                       production's dashboard, which shows a broker password and a replica token;
+                       both are asked for. The organization's logins then come from production, so
+                       no login is made for it here, and --email, --phone and --name are not needed.
+  --bridge-password <pw>, --replica-token <token>
+                       give those two on the command line instead of being asked
+  --package <spec>     what to npm install instead of the latest release - for testing one that is
+                       not released, e.g. --package /mnt/sda1/frugal-iot-server-2.1.4.tgz
   --help
 USAGE
   exit "${1:-0}"
@@ -94,6 +107,11 @@ while [ $# -gt 0 ]; do
     --dir)                 need_arg "$@"; INSTALL_DIR=$2; DIR_GIVEN=1; shift 2 ;;
     --user)                need_arg "$@"; RUN_USER=$2; USER_GIVEN=1; shift 2 ;;
     --upgrade)             UPGRADE=1; shift ;;
+    --bridge)              [ $# -ge 3 ] || { echo "--bridge needs two values: <production host> <bridge account>" >&2; usage 1; }
+                           BRIDGE_HOST=$2; BRIDGE_ACCOUNT=$3; shift 3 ;;
+    --bridge-password)     need_arg "$@"; BRIDGE_PW=$2; shift 2 ;;
+    --replica-token)       need_arg "$@"; REPLICA_TOKEN=$2; shift 2 ;;
+    --package)             need_arg "$@"; PACKAGE=$2; shift 2 ;;
     --yes|-y)              ASSUME_YES=1; shift ;;
     --force)               FORCE=1; shift ;;
     --dry-run)             DRY_RUN=1; shift ;;
@@ -131,6 +149,18 @@ ask() { # ask <variable> <prompt>
     die "nothing given for '$2', and there is no terminal to ask at. Pass it on the command line - see --help."
   fi
   printf '    %s: ' "$2"; read -r reply
+  [ -n "$reply" ] || die "that cannot be empty"
+  eval "$1=\$reply"
+}
+
+ask_secret() { # ask_secret <variable> <prompt> - as ask, without echoing what is typed
+  eval "cur=\${$1:-}"
+  [ -n "$cur" ] && return 0
+  if [ "$ASSUME_YES" = 1 ] || [ ! -t 0 ]; then
+    die "nothing given for '$2', and there is no terminal to ask at. Pass it on the command line - see --help."
+  fi
+  printf '    %s: ' "$2"
+  stty -echo 2>/dev/null || true; read -r reply; stty echo 2>/dev/null || true; echo
   [ -n "$reply" ] || die "that cannot be empty"
   eval "$1=\$reply"
 }
@@ -190,7 +220,9 @@ free_mb() {
 # Run a command as the account that owns the install, from the install directory. npm's cache goes
 # under the install directory too: the router's own flash is small, and the default is ~/.npm.
 in_dir() {
-  cmd="export HOME='${INSTALL_DIR}' npm_config_cache='${INSTALL_DIR}/.npm-cache' NPM_CONFIG_UPDATE_NOTIFIER=false; cd '${INSTALL_DIR}' && $1"
+  # FRUGAL_IOT_INSTALLER: frugal-iot-init and -addorganization leave out advice that this script acts on
+  # itself a few steps later (compare the broker with the release; restart the server)
+  cmd="export HOME='${INSTALL_DIR}' npm_config_cache='${INSTALL_DIR}/.npm-cache' NPM_CONFIG_UPDATE_NOTIFIER=false FRUGAL_IOT_INSTALLER=1; cd '${INSTALL_DIR}' && $1"
   if [ "$RUN_USER" = root ]; then sh -c "$cmd"; else su -s /bin/sh "$RUN_USER" -c "$cmd"; fi
 }
 
@@ -250,8 +282,11 @@ esac
 MEM_KB=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
 info "memory: $((MEM_KB / 1024)) MB"
 if [ "$MEM_KB" -lt 240000 ] && [ "$FORCE" != 1 ]; then die "under 256 MB of memory - the server alone uses about 250 MB. --force overrides."; fi
-NPM_FLAGS="--no-audit --no-fund"
-[ "$MEM_KB" -lt 1200000 ] && NPM_FLAGS="--maxsockets 1 --no-audit --no-fund"
+# --loglevel=error: npm's warnings here are about the server's dependencies - deprecations, and an
+# engine warning that frugal-iot-init's overrides then resolve - which nobody installing can act on,
+# and which read as errors. A real failure is still printed, and stops the install.
+NPM_FLAGS="--no-audit --no-fund --loglevel=error"
+[ "$MEM_KB" -lt 1200000 ] && NPM_FLAGS="--maxsockets 1 ${NPM_FLAGS}"
 
 set -- $(mount_info "$INSTALL_DIR"); DMNT=${1:-/}; DFS=${2:-?}
 DFREE=$(free_mb "$INSTALL_DIR"); DFREE=${DFREE:-0}
@@ -275,6 +310,19 @@ if [ "$UPGRADE" = 1 ]; then
   [ -n "$ORGS" ] || die "no organizations in ${INSTALL_DIR}/config.d/organizations/ - is this a finished installation?"
   [ -n "$ORG_ID" ] || ORG_ID=$(echo "$ORGS" | head -1)
   ORG_NAME="(existing)"
+elif [ -n "$BRIDGE_HOST" ]; then
+  # A bridge's organization is production's: its people, and what they may do, come from there with
+  # the replica token. So no login is made for it here - one would only collide with production's
+  # login of the same name, which the replica then refuses to take.
+  ask ORG_ID    "Organization id - the same as on production (e.g. myfarm)"
+  echo "$ORG_ID" | grep -qE '^[a-z0-9]{1,10}$' || die "organization id must be 1-10 lower-case letters or digits: '${ORG_ID}'"
+  [ -n "$ORG_NAME" ] || ORG_NAME=$ORG_ID
+  echo "$BRIDGE_HOST" | grep -qE '^[A-Za-z0-9.-]+$' || die "--bridge: '${BRIDGE_HOST}' is not a host name (no https://, no port)"
+  echo "$BRIDGE_ACCOUNT" | grep -qE '^bridge-[a-z0-9-]{1,20}$' || die "--bridge: the account is 'bridge-' and the short name given on production, e.g. bridge-shed - got '${BRIDGE_ACCOUNT}'"
+  [ -n "$LOGIN_PW" ] && die "--login-password with --bridge: no login is made for a bridged organization; its logins come from production"
+  # Asked now, not when they are needed: everything after this runs without anyone at the keyboard
+  ask_secret BRIDGE_PW     "Broker password for ${BRIDGE_ACCOUNT}, from production's Add a bridge"
+  ask_secret REPLICA_TOKEN "Replica token, from the same place"
 else
   ask ORG_ID    "Organization id (1-10 lower-case letters or digits, e.g. myfarm)"
   echo "$ORG_ID" | grep -qE '^[a-z0-9]{1,10}$' || die "organization id must be 1-10 lower-case letters or digits: '${ORG_ID}'"
@@ -283,13 +331,15 @@ else
   ask ORG_PHONE "Contact phone ('+' and digits only)"
   echo "$ORG_PHONE" | grep -qE '^[+]?[0-9]+$' || die "phone must be '+' and digits only: '${ORG_PHONE}'"
 fi
-for v in "ORG_NAME:$ORG_NAME" "ORG_EMAIL:$ORG_EMAIL" "SUPER_PW:$SUPER_PW" "LOGIN_PW:$LOGIN_PW"; do
+[ "$UPGRADE" = 1 ] && [ -n "$BRIDGE_HOST" ] && die "--bridge with --upgrade: to bridge an installed router, use frugal-iot-addbridge-pi - docs/OPENWRT.md, 'Bridging'"
+for v in "ORG_NAME:$ORG_NAME" "ORG_EMAIL:$ORG_EMAIL" "SUPER_PW:$SUPER_PW" "LOGIN_PW:$LOGIN_PW" \
+         "BRIDGE_PW:$BRIDGE_PW" "REPLICA_TOKEN:$REPLICA_TOKEN" "PACKAGE:$PACKAGE"; do
   no_quote "${v%%:*}" "${v#*:}"
 done
 
 GENERATED=""
 [ -n "$SUPER_PW" ] || { SUPER_PW=$(randpw); GENERATED="$GENERATED SUPER_PW"; }
-[ -n "$LOGIN_PW" ] || { LOGIN_PW=$(randpw); GENERATED="$GENERATED LOGIN_PW"; }
+[ -n "$LOGIN_PW" ] || [ -n "$BRIDGE_HOST" ] || { LOGIN_PW=$(randpw); GENERATED="$GENERATED LOGIN_PW"; }
 
 # A router has a fixed LAN address, which beats a ".local" name: that needs umdns installed, and
 # Android cannot resolve it at all.
@@ -304,6 +354,8 @@ if [ -z "$BROKER_HOST" ]; then
 fi
 if [ "$UPGRADE" = 1 ]; then info "organizations: $(echo "$ORGS" | tr '\n' ' ')"
 else info "organization: ${ORG_ID} (${ORG_NAME})"; fi
+[ -n "$BRIDGE_HOST" ] && info "bridge:       to ${BRIDGE_HOST} as ${BRIDGE_ACCOUNT}, logins from there"
+[ "$PACKAGE" = frugal-iot-server ] || info "package:      ${PACKAGE} (not the latest release)"
 info "broker URL:   ws://${BROKER_HOST}:9012"
 info "run as:       ${RUN_USER}"
 
@@ -340,7 +392,8 @@ Nothing has been changed. With the same arguments and without --dry-run, this wo
   * point the broker at ws://${BROKER_HOST}:9012, keeping its state under ${MQ_STATE} (not /var,
     which OpenWrt keeps in RAM and empties at every reboot)
   * configure mosquitto, with listeners on 1883 and 9012, then create the superuser and the ${ORG_ID} organization
-  * install /etc/init.d/frugaliot (procd) and start it
+${BRIDGE_HOST:+  * bridge the broker to ${BRIDGE_HOST} as ${BRIDGE_ACCOUNT}, and take ${ORG_ID}'s logins from there
+}  * install /etc/init.d/frugaliot (procd) and start it
 PLAN
   exit 0
 fi
@@ -388,7 +441,12 @@ esac
 
 info "free space on the router's own flash before: $(free_mb /) MB"
 if [ -n "$NODE_PKGS" ] && ! pkg_available node; then
-  die "this package feed has no node (OpenWrt 25.12 has none for aarch64). Install Node.js 20.17 or later yourself - docs/OPENWRT.md, 'If the feed has no node' - then run this again."
+  die "this package feed has no node (OpenWrt 25.12 has none for aarch64). Install Node.js 20.17 or later yourself - docs/OPENWRT.md, 'If the feed has no node, or too old a one' - then run this again."
+fi
+# GL.iNet's firmware (OpenWrt 21.02) has node 14: refuse before installing it, not after
+if [ -n "$NODE_PKGS" ] && [ "$PM" = opkg ]; then
+  FEED_NODE=$(opkg list node 2>/dev/null | awk '$1=="node" {print $3; exit}')
+  [ -z "$FEED_NODE" ] || node_version_ok "$FEED_NODE" || die "this package feed's node is ${FEED_NODE}, older than the 20.17 the server needs. Install a newer one yourself - docs/OPENWRT.md, 'If the feed has no node, or too old a one' - then run this again."
 fi
 # shellcheck disable=SC2086
 pkg_add ca-bundle ${NODE_PKGS} zsh sqlite3-cli curl ${MQ_PKG} ${MQ_CLIENT}
@@ -401,7 +459,7 @@ esac
 
 NODE_VERSION=$(node -v)
 info "node ${NODE_VERSION}, npm $(npm -v)"
-node_version_ok "$NODE_VERSION" || die "node ${NODE_VERSION} is older than the 20.17 the server needs"
+node_version_ok "$NODE_VERSION" || die "node ${NODE_VERSION} is older than the 20.17 the server needs - docs/OPENWRT.md, 'If the feed has no node, or too old a one'"
 command -v mosquitto_ctrl >/dev/null 2>&1 || die "no mosquitto_ctrl after installing ${MQ_CLIENT} - the dynamic security plugin cannot be set up without it"
 command -v mosquitto_pub >/dev/null 2>&1 || die "no mosquitto_pub - the broker test cannot run"
 command -v mosquitto_sub >/dev/null 2>&1 || die "no mosquitto_sub - the broker test cannot run"
@@ -435,7 +493,7 @@ if [ -d "$PKG_DIR" ]; then
   skip "already installed in ${INSTALL_DIR}"
 else
   # shellcheck disable=SC2086
-  in_dir "npm install ${NPM_FLAGS} frugal-iot-server" || die "npm install failed. The reason is above."
+  in_dir "npm install ${NPM_FLAGS} '${PACKAGE}'" || die "npm install failed. The reason is above."
   ok "installed"
 fi
 info "server $(in_dir "node -e \"console.log(require('${PKG_DIR}/package.json').version)\"")"
@@ -451,9 +509,6 @@ fi
 step "Setting up the server's directory"
 in_dir "npx --no frugal-iot-init" || die "frugal-iot-init failed"
 ok "configuration, directories and database in place"
-# init compares the broker with this release, but runs before the steps below that update it
-info "If frugal-iot-init listed broker settings or aclfile lines as missing or different, ignore its advice:"
-info "the next steps install this release's, and say if any cannot be."
 
 step "Pointing the server at this router's own broker"
 MQTT_YAML="${INSTALL_DIR}/config.d/mqtt.yaml"
@@ -640,24 +695,36 @@ else
 fi
 
 step "Creating the organization"
+ORG_CREATED=0
 if [ "$UPGRADE" = 1 ]; then
   skip "upgrading - organizations are left as they are"
   LOGIN_PW="(unchanged - set by an earlier run)"
 elif [ -f "${INSTALL_DIR}/config.d/organizations/${ORG_ID}.yaml" ]; then
   skip "organization ${ORG_ID} already exists"
   LOGIN_PW="(unchanged - set by an earlier run)"
+elif [ -n "$BRIDGE_HOST" ]; then
+  # The two-argument form: the organization, and no login - its people come from production
+  in_dir "npx --no frugal-iot-addorganization '${ORG_ID}' '${ORG_NAME}'"
+  ok "organization ${ORG_ID} created, with no login of its own"
+  ORG_CREATED=1
 else
   # Writes the organization's yaml, creates a login account of the same name with that password,
   # grants it admin, makes its OTA directory, and builds its roles and groups on the broker
   in_dir "npx --no frugal-iot-addorganization '${ORG_ID}' '${ORG_NAME}' '${ORG_EMAIL}' '${ORG_PHONE}' '${LOGIN_PW}'"
   ok "organization ${ORG_ID} created"
+  ORG_CREATED=1
 fi
 
 step "Creating the broker's roles and groups"
-# addorganization runs this for a new organization; it is run again here for a re-run, where the
-# organization already existed. Idempotent, and how a release that adds a rule delivers it.
-in_dir "npx --no frugal-iot-rebuild-dynsec"
-ok "roles and groups built from the database"
+# addorganization does this for a new organization (and says if it failed); it is run here for a
+# re-run, where the organization already existed. Idempotent, and how a release that adds a rule
+# delivers it.
+if [ "$ORG_CREATED" = 1 ]; then
+  info "done when the organization was created, in the step above"
+else
+  in_dir "npx --no frugal-iot-rebuild-dynsec"
+  ok "roles and groups built from the database"
+fi
 
 step "Testing the broker end to end"
 # The organization's logger account (which reads it) should receive what its admin account (which may
@@ -682,6 +749,25 @@ else
   die "broker test failed"
 fi
 rm -f "$SUB_OUT"
+
+# ---------------------------------------------------------------- the bridge
+
+if [ -n "$BRIDGE_HOST" ]; then
+  step "Bridging to ${BRIDGE_HOST}"
+  if [ -e /etc/mosquitto/conf.d/frugal-iot-bridge.conf ]; then
+    skip "/etc/mosquitto/conf.d/frugal-iot-bridge.conf exists. To change it, run frugal-iot-addbridge-pi with --replace"
+  else
+    # As root, whoever the server runs as: it writes the broker's configuration and restarts it.
+    # Before the server starts, which is when it first pulls production's logins.
+    sh -c "cd '${INSTALL_DIR}' && FRUGAL_IOT_INSTALLER=1 zsh node_modules/frugal-iot-server/scripts/addbridge-pi.zsh \
+      --org '${ORG_ID}' --host '${BRIDGE_HOST}' --account '${BRIDGE_ACCOUNT}' \
+      --password '${BRIDGE_PW}' --replica-token '${REPLICA_TOKEN}'" \
+      || die "could not set up the bridge. The reason is above."
+    [ -f "${INSTALL_DIR}/config.d/replica.yaml" ] || die "the bridge is set up, but config.d/replica.yaml was not written - see above"
+    [ "$RUN_USER" = root ] || chown "$RUN_USER" "${INSTALL_DIR}/config.d/replica.yaml" "${INSTALL_DIR}/config.d/secrets.yaml"
+    ok "bridged; ${ORG_ID}'s logins will come from ${BRIDGE_HOST}"
+  fi
+fi
 
 # ---------------------------------------------------------------- the service
 
@@ -750,6 +836,22 @@ else
 fi
 ls /etc/rc.d/ 2>/dev/null | grep -q 'frugaliot$' && ok "will start again at boot"
 
+REPLICATED=""
+if [ -n "$BRIDGE_HOST" ]; then
+  # The server pulls as it starts. Wait for it, so the summary can say whether it worked.
+  i=0
+  while [ "$i" -lt 15 ]; do
+    REPLICATED=$(sqlite3 "${INSTALL_DIR}/frugal-iot.db" "SELECT count(*) FROM users WHERE id >= 1000" 2>/dev/null || true)
+    [ "${REPLICATED:-0}" -gt 0 ] 2>/dev/null && break
+    sleep 2; i=$((i+1))
+  done
+  if [ "${REPLICATED:-0}" -gt 0 ] 2>/dev/null; then
+    ok "${REPLICATED} login(s) for ${ORG_ID} pulled from ${BRIDGE_HOST}"
+  else
+    warn "no logins pulled from ${BRIDGE_HOST} yet. It retries every 15 minutes; what went wrong is in: logread -e frugaliot | grep -i replica"
+  fi
+fi
+
 # ---------------------------------------------------------------- what is left to do
 
 ENROL_SECRET=$(grep -A1 "^enrolment_${ORG_ID}:" "$SECRETS" 2>/dev/null | tail -1 | sed -e 's/^[[:space:]]*-[[:space:]]*//' -e 's/^"//' -e 's/"$//' || true)
@@ -778,6 +880,17 @@ shown() {
   case " $GENERATED " in *" $1 "*) echo "$shown_v" ;; *) echo "(the one you gave)" ;; esac
 }
 
+if [ -n "$BRIDGE_HOST" ]; then
+  ORG_LOGINS="${ORG_ID}'s logins are production's: ${REPLICATED:-0} so far, re-read every 15 minutes"
+  PROJECT_NOTE="with the same name as on production, for each project with nodes at this site"
+  BRIDGE_NOTE=" Bridged to ${BRIDGE_HOST}. Whether the link is up: the diagnostic, above."
+else
+  BRIDGE_NOTE=" To relay this router's readings to a production server as well (a bridge), see
+ docs/OPENWRT.md, \"Bridging to a production server\"."
+  ORG_LOGINS="${ORG_ID} / $(shown LOGIN_PW)"
+  PROJECT_NOTE="before flashing any node"
+fi
+
 cat <<SUMMARY
 
 =======================================================================
@@ -787,7 +900,7 @@ cat <<SUMMARY
  Dashboard      http://${BROKER_HOST}:${PORT}/
 
  Logins         superuser / $(shown SUPER_PW)
-                ${ORG_ID} / $(shown LOGIN_PW)
+                ${ORG_LOGINS}
  (Change either with: cd ${INSTALL_DIR} && npx --no frugal-iot-setpassword <login> "<password>")
 
  Broker         ws://${BROKER_HOST}:9012        for browsers
@@ -798,8 +911,8 @@ cat <<SUMMARY
 
  Still to do:
 
- 1. A project. Create one on the dashboard before flashing any node: a node says which project
-    it is in, and enrolling into one this server does not know is refused.
+ 1. A project. Create one on the dashboard, ${PROJECT_NOTE}: a node says which
+    project it is in, and enrolling into one this server does not know is refused.
 
  2. Your sensor nodes. In the PlatformIO project's platformio-secrets-local.ini:
 
@@ -819,7 +932,8 @@ cat <<SUMMARY
      logread -e frugaliot        the server's log
      logread -e mosquitto        the broker's log
      service frugaliot restart
-     cd ${INSTALL_DIR} && npx --no frugal-iot-diagnostic     (written for systemd; parts of it will
-                                                              report things that do not apply here)
+     cd ${INSTALL_DIR} && npx --no frugal-iot-diagnostic     what to run, and send, if something is wrong
+
+${BRIDGE_NOTE}
 
 SUMMARY
